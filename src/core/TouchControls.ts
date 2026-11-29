@@ -18,8 +18,10 @@ export class TouchControls {
   private readonly joyBase: HTMLElement | null;
   private readonly joyKnob: HTMLElement | null;
   private readonly sprintBtn: HTMLElement | null;
+  private readonly potionBtn: HTMLElement | null;
   private readonly skillButtons = new Map<HTMLElement, SwordSkillSlot>();
   private readonly pendingSkills: SwordSkillSlot[] = [];
+  private pendingPotion = false;
 
   private joyPointerId: number | null = null;
   private sprintPointerId: number | null = null;
@@ -37,6 +39,7 @@ export class TouchControls {
     this.joyBase = document.getElementById('touch-joystick-base');
     this.joyKnob = document.getElementById('touch-joystick-knob');
     this.sprintBtn = document.getElementById('touch-sprint-btn');
+    this.potionBtn = document.getElementById('touch-potion-btn');
 
     if (
       'ontouchstart' in window ||
@@ -72,7 +75,20 @@ export class TouchControls {
       btn.addEventListener('pointerup', this.onSkillUp);
       btn.addEventListener('pointercancel', this.onSkillUp);
     }
+
+    if (this.potionBtn) {
+      this.potionBtn.addEventListener('pointerdown', this.onPotionDown);
+      this.potionBtn.addEventListener('pointerup', this.onSkillUp);
+      this.potionBtn.addEventListener('pointercancel', this.onSkillUp);
+    }
   }
+
+  private onPotionDown = (event: PointerEvent): void => {
+    event.preventDefault();
+    document.body.classList.add('is-touch');
+    this.pendingPotion = true;
+    this.potionBtn?.classList.add('pressed');
+  };
 
   private onFirstTouchPointer = (event: PointerEvent): void => {
     if (event.pointerType === 'touch') {
@@ -191,6 +207,12 @@ export class TouchControls {
     return this.pendingSkills.splice(0, this.pendingSkills.length);
   }
 
+  public consumePotion(): boolean {
+    if (!this.pendingPotion) return false;
+    this.pendingPotion = false;
+    return true;
+  }
+
   public dispose(): void {
     window.removeEventListener('pointerdown', this.onFirstTouchPointer);
     if (this.joyZone) {
@@ -204,6 +226,11 @@ export class TouchControls {
       this.sprintBtn.removeEventListener('pointerup', this.onSprintUp);
       this.sprintBtn.removeEventListener('pointercancel', this.onSprintUp);
       this.sprintBtn.removeEventListener('lostpointercapture', this.onSprintUp);
+    }
+    if (this.potionBtn) {
+      this.potionBtn.removeEventListener('pointerdown', this.onPotionDown);
+      this.potionBtn.removeEventListener('pointerup', this.onSkillUp);
+      this.potionBtn.removeEventListener('pointercancel', this.onSkillUp);
     }
     for (const btn of this.skillButtons.keys()) {
       btn.removeEventListener('pointerdown', this.onSkillDown);

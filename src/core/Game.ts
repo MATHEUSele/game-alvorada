@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { IsometricCamera } from '../camera/IsometricCamera';
+import {
+  type CollectedEquipmentItem,
+  type LootPickupResult,
+  type LootRarity,
+} from '../entities/LootDrop';
 import { Player, type SwordSkillSlot } from '../entities/Player';
 import { skeletonAssetLibrary } from '../entities/SkeletonEnemy';
 import {
@@ -25,6 +30,15 @@ interface SkillButtonRefs {
   timerText: HTMLElement | null;
 }
 
+interface PotionButtonRefs {
+  root: HTMLElement;
+  badge: HTMLElement | null;
+  overlay: HTMLElement | null;
+  timerText: HTMLElement | null;
+}
+
+type ToastTone = LootRarity | 'gold' | 'heal' | 'danger';
+
 const EMPTY_BOX_COLLIDERS: readonly BoxCollider[] = [];
 
 export class Game {
@@ -49,12 +63,19 @@ export class Game {
   private currentFloor = 0;
   private isTransitioning = false;
   private readonly transitionTimers: number[] = [];
+  private readonly toastTimers: number[] = [];
+
+  private bankedGold = 0;
+  private expeditionGold = 0;
+  private readonly collectedItems: CollectedEquipmentItem[] = [];
+  private damageFlashTimer = 0;
 
   private readonly analogKnob: HTMLElement | null;
   private readonly moveStateEl: HTMLElement | null;
   private readonly areaTitleEl: HTMLElement | null;
   private readonly areaSubtitleEl: HTMLElement | null;
   private readonly screenFadeEl: HTMLElement | null;
+  private readonly damageFlashEl: HTMLElement | null;
   private readonly minimapCanvas: HTMLCanvasElement | null;
   private readonly minimapCtx: CanvasRenderingContext2D | null;
   private readonly returnHubBtn: HTMLElement | null;
@@ -62,7 +83,15 @@ export class Game {
   private readonly dungeonPromptTextEl: HTMLElement | null;
   private readonly dungeonActionBtn: HTMLElement | null;
   private readonly dungeonActionLabelEl: HTMLElement | null;
+  private readonly hpBarFillEl: HTMLElement | null;
+  private readonly hpTextEl: HTMLElement | null;
+  private readonly goldBankedEl: HTMLElement | null;
+  private readonly goldRunPillEl: HTMLElement | null;
+  private readonly goldRunEl: HTMLElement | null;
+  private readonly lootCountEl: HTMLElement | null;
+  private readonly lootFeedEl: HTMLElement | null;
   private readonly skillButtonRefs: SkillButtonRefs[] = [];
+  private readonly potionButtonRefs: PotionButtonRefs[] = [];
 
   private readonly moveWorldVec = new THREE.Vector3();
   private lastTime = performance.now();
@@ -115,6 +144,7 @@ export class Game {
     this.areaTitleEl = document.getElementById('area-title');
     this.areaSubtitleEl = document.getElementById('area-subtitle');
     this.screenFadeEl = document.getElementById('screen-fade');
+    this.damageFlashEl = document.getElementById('damage-flash');
     this.minimapCanvas = document.getElementById(
       'dungeon-minimap',
     ) as HTMLCanvasElement | null;
@@ -124,9 +154,27 @@ export class Game {
     this.dungeonPromptTextEl = document.getElementById('dungeon-prompt-text');
     this.dungeonActionBtn = document.getElementById('dungeon-action-btn');
     this.dungeonActionLabelEl = document.getElementById('dungeon-action-label');
+    this.hpBarFillEl = document.getElementById('hud-hp-fill');
+    this.hpTextEl = document.getElementById('hud-hp-text');
+    this.goldBankedEl = document.getElementById('hud-gold-banked');
+    this.goldRunPillEl = document.getElementById('hud-gold-run-pill');
+    this.goldRunEl = document.getElementById('hud-gold-run');
+    this.lootCountEl = document.getElementById('hud-loot-count');
+    this.lootFeedEl = document.getElementById('loot-feed');
     this.cleanupMobileUi = initMobileUi();
 
     this.returnHubBtn?.addEventListener('click', this.onReturnHubClick);
+
+    for (const id of ['potion-btn-pc', 'touch-potion-btn']) {
+      const root = document.getElementById(id);
+      if (!root) continue;
+      this.potionButtonRefs.push({
+        root,
+        badge: root.querySelector<HTMLElement>('.potion-badge'),
+        overlay: root.querySelector<HTMLElement>('.skill-cd-fill'),
+        timerText: root.querySelector<HTMLElement>('.skill-cd-text'),
+      });
+    }
 
     document
       .querySelectorAll<HTMLElement>('[data-skill-slot]')
@@ -212,13 +260,37 @@ export class Game {
     });
   }
 
-  private transitionToHub(): void {
+  private transitionToHub(defeated = false): void {
     this.runWithFade(() => {
       if (this.dungeonMap) {
         this.scene.remove(this.dungeonMap.group);
         this.dungeonMap.dispose();
         this.dungeonMap = null;
       }
+
+      if (defeated) {
+        const salvagedGold = Math.floor(this.expeditionGold * 0.5);
+        this.bankedGold += salvagedGold;
+        this.expeditionGold = 0;
+        this.pushLootToast(
+          salvagedGold > 0
+            ? `Você tombou! Resgatou +${salvagedGold} ouro no Salão (50% perdido)`
+            : 'Você tombou na masmorra e foi resgatado ao Salão Real',
+          'danger',
+        );
+      } else if (this.expeditionGold > 0) {
+        const banked = this.expeditionGold;
+        this.bankedGold += banked;
+        this.expeditionGold = 0;
+        this.pushLootToast(
+          `Extração segura! +${banked} ouro guardado no Salão`,
+          'gold',
+        );
+      }
+
+      this.player.restoreFullVitals();
+      this.damageFlashTimer = 0;
+      this.damageFlashEl?.classList.remove('active');
 
       this.activeLocation = 'hub';
       this.currentFloor = 0;
@@ -285,6 +357,13 @@ export class Game {
         this.player.useSkill(slot, this.moveWorldVec);
       }
 
+      if (this.input.consumePotionTrigger()) {
+        const healed = this.player.usePotion();
+        if (healed > 0) {
+          this.pushLootToast(`Poção usada: +${healed} HP`, 'heal');
+        }
+      }
+
       this.player.update(this.moveWorldVec, moveInput.sprint, dt, this.elapsed);
 
       const pos = {
@@ -330,8 +409,42 @@ export class Game {
         this.player.group.position,
         this.isoCamera.camera.quaternion,
       );
+
+      const strikes = this.dungeonMap.consumeEnemyStrikes();
+      for (const strike of strikes) {
+        const dealt = this.player.takeDamage(
+          strike.damage,
+          strike.dirX,
+          strike.dirZ,
+          strike.knockback,
+        );
+        if (dealt > 0) {
+          this.damageFlashTimer = 0.24;
+          if (this.player.hp <= 0 && !this.isTransitioning) {
+            this.transitionToHub(true);
+            break;
+          }
+        }
+      }
+
+      const pickups = this.dungeonMap.updateLoot(
+        dt,
+        this.elapsed,
+        this.player.group.position,
+        this.player.potions < this.player.maxPotions,
+      );
+      for (const pickup of pickups) {
+        this.applyLootPickup(pickup);
+      }
     } else {
       this.hubMap.update(dt, this.elapsed, this.player.group.position);
+    }
+
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+      this.damageFlashEl?.classList.add('active');
+    } else {
+      this.damageFlashEl?.classList.remove('active');
     }
 
     const nearbyPrompt = activeMap.getNearbyInteractionPrompt(
@@ -345,6 +458,12 @@ export class Game {
         this.transitionToDungeon(this.currentFloor + 1);
       } else if (nearbyPrompt.action === 'exit-dungeon') {
         this.transitionToHub();
+      } else if (
+        nearbyPrompt.action === 'open-chest' &&
+        nearbyPrompt.targetId !== undefined &&
+        this.dungeonMap
+      ) {
+        this.dungeonMap.openChest(nearbyPrompt.targetId);
       }
     }
 
@@ -427,6 +546,87 @@ export class Game {
       this.dungeonPromptEl.classList.toggle('is-actionable', isActionable);
       this.dungeonPromptEl.classList.toggle('visible', nearbyPrompt !== null);
     }
+
+    if (this.hpBarFillEl) {
+      const pct = Math.max(
+        0,
+        Math.min(100, (this.player.hp / Math.max(1, this.player.maxHp)) * 100),
+      );
+      this.hpBarFillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (this.hpTextEl) {
+      this.hpTextEl.textContent = `${Math.ceil(this.player.hp)}/${this.player.maxHp}`;
+    }
+    if (this.goldBankedEl) {
+      this.goldBankedEl.textContent = String(this.bankedGold);
+    }
+    if (this.goldRunPillEl && this.goldRunEl) {
+      const showRunGold =
+        this.activeLocation === 'dungeon' || this.expeditionGold > 0;
+      this.goldRunPillEl.classList.toggle('hidden', !showRunGold);
+      this.goldRunEl.textContent = String(this.expeditionGold);
+    }
+    if (this.lootCountEl) {
+      this.lootCountEl.textContent = String(this.collectedItems.length);
+    }
+
+    const potionCd = this.player.getPotionCooldownState();
+    const isEmpty = this.player.potions <= 0;
+    for (const ref of this.potionButtonRefs) {
+      ref.root.classList.toggle('is-empty', isEmpty);
+      ref.root.classList.toggle('on-cooldown', !isEmpty && !potionCd.ready);
+      if (ref.badge) {
+        ref.badge.textContent = String(this.player.potions);
+      }
+      if (ref.overlay) {
+        const deg =
+          !isEmpty && potionCd.total > 0
+            ? (potionCd.remaining / potionCd.total) * 360
+            : 0;
+        ref.overlay.style.setProperty('--cd-deg', `${deg.toFixed(1)}deg`);
+      }
+      if (ref.timerText) {
+        ref.timerText.textContent =
+          !isEmpty && !potionCd.ready ? potionCd.remaining.toFixed(1) : '';
+      }
+    }
+  }
+
+  private applyLootPickup(pickup: LootPickupResult): void {
+    if (pickup.kind === 'gold' && pickup.goldAmount) {
+      this.expeditionGold += pickup.goldAmount;
+      this.pushLootToast(pickup.toastText, 'gold');
+    } else if (pickup.kind === 'potion') {
+      if (this.player.addPotion()) {
+        this.pushLootToast(pickup.toastText, 'heal');
+      }
+    } else if (pickup.kind === 'equipment' && pickup.equipment) {
+      this.collectedItems.push(pickup.equipment);
+      this.pushLootToast(pickup.toastText, pickup.rarity);
+    }
+  }
+
+  private pushLootToast(text: string, tone: ToastTone): void {
+    if (!this.lootFeedEl) return;
+
+    const toast = document.createElement('div');
+    toast.className = `loot-toast loot-toast-${tone}`;
+    toast.textContent = text;
+    this.lootFeedEl.appendChild(toast);
+
+    while (this.lootFeedEl.children.length > 4) {
+      this.lootFeedEl.firstElementChild?.remove();
+    }
+
+    const hideTimer = window.setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateX(12px)';
+      const removeTimer = window.setTimeout(() => {
+        toast.remove();
+      }, 260);
+      this.toastTimers.push(removeTimer);
+    }, 3100);
+    this.toastTimers.push(hideTimer);
   }
 
   public dispose(): void {
@@ -435,6 +635,10 @@ export class Game {
       clearTimeout(id);
     }
     this.transitionTimers.length = 0;
+    for (const id of this.toastTimers) {
+      clearTimeout(id);
+    }
+    this.toastTimers.length = 0;
 
     if (this.dungeonMap) {
       this.dungeonMap.dispose();

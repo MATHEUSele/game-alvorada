@@ -38,6 +38,11 @@
           <stop offset="35%" stop-color="#fde68a" />
           <stop offset="100%" stop-color="#f59e0b" />
         </linearGradient>
+        <linearGradient id="ico-ruby" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#fecdd3" />
+          <stop offset="45%" stop-color="#f43f5e" />
+          <stop offset="100%" stop-color="#9f1239" />
+        </linearGradient>
         <radialGradient id="ico-aura-cyan" cx="50%" cy="50%" r="50%">
           <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45" />
           <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
@@ -53,6 +58,7 @@
       <canvas id="game-canvas"></canvas>
 
       <div class="vignette" aria-hidden="true"></div>
+      <div id="damage-flash" class="damage-flash" aria-hidden="true"></div>
       <div id="screen-fade" class="screen-fade" aria-hidden="true"></div>
 
       <div class="hud-top-left-stack">
@@ -63,6 +69,35 @@
           </div>
           <p id="area-subtitle" class="area-subtitle">Home • Cidadela Central</p>
         </header>
+
+        <div class="hud-vitals-card" aria-label="Vida, Ouro e Loot">
+          <div class="hp-bar-row">
+            <span class="hp-tag">HP</span>
+            <div class="hp-bar-track">
+              <div id="hud-hp-fill" class="hp-bar-fill"></div>
+              <span id="hud-hp-text" class="hp-bar-text">120 / 120</span>
+            </div>
+          </div>
+          <div class="loot-counters-row">
+            <span class="loot-pill loot-pill-bank" title="Ouro guardado no Salão Real">
+              <span class="loot-dot gold-dot"></span>
+              <span id="hud-gold-banked">0</span>
+            </span>
+            <span
+              id="hud-gold-run-pill"
+              class="loot-pill loot-pill-run hidden"
+              title="Ouro em risco nesta descida"
+            >
+              <span class="loot-dot risk-dot"></span>
+              <span id="hud-gold-run">+0</span>
+            </span>
+            <span class="loot-pill loot-pill-bag" title="Equipamentos coletados">
+              <span class="loot-dot item-dot"></span>
+              <span id="hud-loot-count">0 itens</span>
+            </span>
+          </div>
+        </div>
+
         <canvas
           id="dungeon-minimap"
           class="dungeon-minimap hidden"
@@ -71,6 +106,8 @@
           aria-label="Minimapa da masmorra"
         ></canvas>
       </div>
+
+      <div id="loot-feed" class="loot-feed" aria-live="polite"></div>
 
       <div class="hud-top-right">
         <button id="hud-return-hub-btn" class="hud-btn hud-btn-return hidden" type="button">
@@ -115,6 +152,7 @@
           <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Mover</span>
           <span><kbd>Shift</kbd> Correr</span>
           <span><kbd>F</kbd> Interagir</span>
+          <span><kbd>H</kbd> Poção</span>
           <span><kbd>1</kbd>–<kbd>4</kbd> / <kbd>Q</kbd><kbd>E</kbd><kbd>R</kbd> Poderes</span>
           <span><kbd>Scroll</kbd> Zoom</span>
         </div>
@@ -199,6 +237,24 @@
             <ellipse cx="20" cy="30" rx="7" ry="2.2" fill="none" stroke="url(#ico-cyan)" stroke-width="1.8"/>
           </svg>
           <span class="skill-name">ULT</span>
+          <span class="skill-cd-fill"></span>
+          <span class="skill-cd-text"></span>
+        </button>
+
+        <button
+          id="potion-btn-pc"
+          class="skill-btn-pc skill-potion"
+          type="button"
+          title="Poção de Vida (+45 HP, Tecla 5 ou H)"
+        >
+          <span class="skill-key">H</span>
+          <span id="potion-count-pc" class="potion-badge">3</span>
+          <svg class="skill-svg" viewBox="0 0 36 36" aria-hidden="true">
+            <rect x="15" y="5" width="6" height="4" rx="1.2" fill="#e2e8f0" />
+            <path d="M14 9 L22 9 L22 13 L27 20 C28.5 22.5 27.5 29 23 30 L13 30 C8.5 29 7.5 22.5 9 20 L14 13 Z" fill="url(#ico-ruby)" stroke="#fecaca" stroke-width="1.3" />
+            <path d="M12.5 23 C14 21 17 22 20 21 C22 20.4 23.5 21 24.5 23 C25 25.5 23.8 28 21.5 28.4 L14.5 28.4 C12.2 28 11.8 25.5 12.5 23 Z" fill="#fda4af" opacity="0.55" />
+          </svg>
+          <span class="skill-name">POÇÃO</span>
           <span class="skill-cd-fill"></span>
           <span class="skill-cd-text"></span>
         </button>
@@ -300,6 +356,22 @@
               <path d="M21 10 L29 6 L25 13 L30 11 L22 17 Z" fill="#fef3c7"/>
             </svg>
             <span class="action-label">CORRER</span>
+          </button>
+
+          <button
+            id="touch-potion-btn"
+            class="touch-action-btn touch-potion-mini"
+            type="button"
+            aria-label="Poção de Vida"
+          >
+            <span id="potion-count-touch" class="potion-badge">3</span>
+            <svg class="touch-svg" viewBox="0 0 36 36" aria-hidden="true">
+              <rect x="15" y="5" width="6" height="4" rx="1.2" fill="#e2e8f0" />
+              <path d="M14 9 L22 9 L22 13 L27 20 C28.5 22.5 27.5 29 23 30 L13 30 C8.5 29 7.5 22.5 9 20 L14 13 Z" fill="url(#ico-ruby)" stroke="#fecaca" stroke-width="1.3" />
+            </svg>
+            <span class="action-label">POÇÃO</span>
+            <span class="skill-cd-fill"></span>
+            <span class="skill-cd-text"></span>
           </button>
         </div>
       </div>

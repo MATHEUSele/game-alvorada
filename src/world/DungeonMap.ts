@@ -2,8 +2,13 @@
 import * as THREE from 'three';
 import type { PlayerAttackHitbox } from '../entities/Player';
 import {
+  LootDropManager,
+  type LootPickupResult,
+} from '../entities/LootDrop';
+import {
   SkeletonEnemy,
   skeletonAssetLibrary,
+  type EnemyMeleeStrike,
   type SkeletonArchetype,
 } from '../entities/SkeletonEnemy';
 import {
@@ -521,6 +526,17 @@ interface HitSpark {
   maxLife: number;
 }
 
+interface InteractiveChest {
+  id: number;
+  x: number;
+  z: number;
+  onPedestal: boolean;
+  opened: boolean;
+  zone: InteractionZone;
+  closedAnchor: THREE.Group;
+  openAnchor: THREE.Group;
+}
+
 export class DungeonMap {
   public readonly group = new THREE.Group();
   public readonly circleColliders: CircleCollider[] = [];
@@ -547,6 +563,11 @@ export class DungeonMap {
 
   private readonly enemyHitIds = new Map<number, Set<number>>();
   private readonly enemyColliderBuffer: CircleCollider[] = [];
+  private readonly pendingEnemyStrikes: EnemyMeleeStrike[] = [];
+  private readonly interactiveChests: InteractiveChest[] = [];
+  private readonly lootManager = new LootDropManager();
+  private readonly lootRng: () => number;
+  private nextChestId = 1;
   private readonly hitSparks: HitSpark[] = [];
   private readonly sparkGeo: THREE.BufferGeometry;
   private readonly sparkMat: THREE.MeshBasicMaterial;
@@ -575,6 +596,7 @@ export class DungeonMap {
     this.layout = generateDungeonLayout(seed);
     this.seed = this.layout.seed;
     this.seedCode = this.layout.seedCode;
+    this.lootRng = mulberry32((this.seed ^ 0x51f15e3d) >>> 0);
     this.roomCount = this.layout.rooms.length;
     this.spawnYaw = this.layout.spawnYaw;
 
@@ -596,6 +618,16 @@ export class DungeonMap {
       'rubble_large',
       'banner_royal',
       'chest_gold',
+      'chest_closed',
+      'chest_open',
+      'coin_gold',
+      'bag_gold',
+      'potion_health',
+      'armor_golden',
+      'armor_leather',
+      'helmet_knight',
+      'shield_golden',
+      'sword_claymore',
       'coin_stack',
       'wall_arched',
       'column_broken',
@@ -607,6 +639,7 @@ export class DungeonMap {
     ]);
     skeletonAssetLibrary.preloadAll();
 
+    this.group.add(this.lootManager.group);
     this.computeWorldBounds();
     this.keyLight = this.buildLighting();
     this.buildArchitecture(textures);
@@ -1169,6 +1202,7 @@ export class DungeonMap {
 
     const rng = mulberry32(this.seed ^ 0xa511e9b3);
     this.mountHighWallDecorations(rng);
+    let bonusChestBudget = 2;
 
     for (let i = 0; i < this.layout.rooms.length; i++) {
       const room = this.layout.rooms[i];
@@ -1181,6 +1215,27 @@ export class DungeonMap {
         this.buildSanctumRoom(room, stoneDarkMat, goldMat);
       } else if (room.kind === 'treasure') {
         this.buildTreasurePedestal(room, stoneDarkMat, goldMat);
+      } else if (
+        room.kind === 'chamber' &&
+        bonusChestBudget > 0 &&
+        room.w >= 9 &&
+        room.h >= 9 &&
+        rng() < 0.72
+      ) {
+        const chestX = room.centerX + (rng() < 0.5 ? -2.2 : 2.2);
+        const chestZ = room.centerZ + (rng() < 0.5 ? -2.2 : 2.2);
+        if (!this.isNearRoomCorridor(room.id, chestX, chestZ, 2.8)) {
+          this.circleColliders.push({ x: chestX, z: chestZ, radius: 0.65 });
+          this.createInteractiveChest(
+            chestX,
+            chestZ,
+            0,
+            rng() * Math.PI * 2,
+            false,
+            goldMat,
+          );
+          bonusChestBudget--;
+        }
       }
 
       // Colunas decoradas nos 4 cantos internos de salas amplas (>= 8x8), evitando aberturas de corredor
@@ -1582,25 +1637,14 @@ export class DungeonMap {
     this.group.add(pedGroup);
     this.circleColliders.push({ x: room.centerX, z: room.centerZ, radius: 0.85 });
 
-    dungeonAssetLibrary.spawnProp('chest_gold', pedGroup, {
-      x: 0,
-      y: 0.24,
-      z: 0,
-      rotY: Math.PI * 0.25,
-      targetHeight: 0.95,
-      castShadow: true,
-      receiveShadow: true,
-      isDisposed: () => this.disposed,
-      onMissingFallback: () => {
-        const fb = new THREE.Mesh(
-          this.trackGeo(new THREE.BoxGeometry(0.95, 0.65, 0.65)),
-          goldMat,
-        );
-        fb.position.y = 0.56;
-        fb.castShadow = true;
-        return fb;
-      },
-    });
+    this.createInteractiveChest(
+      room.centerX,
+      room.centerZ,
+      0.24,
+      Math.PI * 0.25,
+      true,
+      goldMat,
+    );
 
     dungeonAssetLibrary.spawnProp('coin_stack', pedGroup, {
       x: -0.82,
@@ -1630,6 +1674,84 @@ export class DungeonMap {
       z: room.centerZ - 0.52,
       phase: 2.1,
       baseIntensity: 2.9,
+    });
+  }
+
+  private createInteractiveChest(
+    x: number,
+    z: number,
+    baseY: number,
+    rotY: number,
+    onPedestal: boolean,
+    goldMat: THREE.Material,
+  ): void {
+    const chestId = this.nextChestId++;
+    const closedAnchor = new THREE.Group();
+    closedAnchor.position.set(x, baseY, z);
+    closedAnchor.rotation.y = rotY;
+    this.group.add(closedAnchor);
+
+    const openAnchor = new THREE.Group();
+    openAnchor.position.set(x, baseY, z);
+    openAnchor.rotation.y = rotY;
+    openAnchor.visible = false;
+    this.group.add(openAnchor);
+
+    const makeFallback = (opened: boolean) => {
+      const fb = new THREE.Mesh(
+        this.trackGeo(new THREE.BoxGeometry(0.92, opened ? 0.42 : 0.64, 0.62)),
+        goldMat,
+      );
+      fb.position.y = opened ? 0.21 : 0.32;
+      fb.castShadow = true;
+      return fb;
+    };
+
+    dungeonAssetLibrary.spawnProp('chest_closed', closedAnchor, {
+      x: 0,
+      y: 0,
+      z: 0,
+      rotY: 0,
+      targetHeight: 0.92,
+      castShadow: true,
+      receiveShadow: true,
+      isDisposed: () => this.disposed,
+      onMissingFallback: () => makeFallback(false),
+    });
+
+    dungeonAssetLibrary.spawnProp('chest_open', openAnchor, {
+      x: 0,
+      y: 0,
+      z: 0,
+      rotY: 0,
+      targetHeight: 0.98,
+      castShadow: true,
+      receiveShadow: true,
+      isDisposed: () => this.disposed,
+      onMissingFallback: () => makeFallback(true),
+    });
+
+    const zoneRadius = onPedestal ? 2.55 : 2.25;
+    const zone: InteractionZone = {
+      x,
+      z,
+      radiusSq: zoneRadius * zoneRadius,
+      label: onPedestal ? 'Baú Real de Relíquias' : 'Baú Antigo',
+      actionLabel: 'Abrir Baú',
+      action: 'open-chest',
+      targetId: chestId,
+    };
+    this.interactionZones.push(zone);
+
+    this.interactiveChests.push({
+      id: chestId,
+      x,
+      z,
+      onPedestal,
+      opened: false,
+      zone,
+      closedAnchor,
+      openAnchor,
     });
   }
 
@@ -2041,6 +2163,51 @@ export class DungeonMap {
     return findNearbyInteraction(this.interactionZones, pos);
   }
 
+  public openChest(chestId: number): boolean {
+    const chest = this.interactiveChests.find((c) => c.id === chestId);
+    if (!chest || chest.opened) return false;
+
+    chest.opened = true;
+    chest.closedAnchor.visible = false;
+    chest.openAnchor.visible = true;
+
+    const zoneIdx = this.interactionZones.indexOf(chest.zone);
+    if (zoneIdx >= 0) {
+      this.interactionZones.splice(zoneIdx, 1);
+    }
+
+    this.spawnHitSparks(chest.x, chest.z, 8);
+    this.lootManager.spawnChestLoot(
+      this.floorNumber,
+      chest.x,
+      chest.z,
+      chest.onPedestal ? 3.1 : 2.3,
+      this.lootRng,
+    );
+    return true;
+  }
+
+  public consumeEnemyStrikes(): EnemyMeleeStrike[] {
+    if (this.pendingEnemyStrikes.length === 0) return [];
+    const list = this.pendingEnemyStrikes.slice();
+    this.pendingEnemyStrikes.length = 0;
+    return list;
+  }
+
+  public updateLoot(
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    canPickPotion: boolean,
+  ): LootPickupResult[] {
+    return this.lootManager.updateAndCollect(
+      dt,
+      elapsed,
+      playerPos,
+      canPickPotion,
+    );
+  }
+
   public update(
     dt: number,
     elapsed: number,
@@ -2131,10 +2298,11 @@ export class DungeonMap {
       s.mesh.scale.setScalar(s.life / s.maxLife);
     }
 
-    // Atualiza inimigos esqueletos
+    // Atualiza inimigos esqueletos e coleta golpes + drops
     const camQuat = cameraQuat ?? new THREE.Quaternion();
     for (let i = 0; i < this.enemies.length; i++) {
-      this.enemies[i].update(
+      const enemy = this.enemies[i];
+      enemy.update(
         dt,
         playerPos,
         camQuat,
@@ -2143,6 +2311,20 @@ export class DungeonMap {
         this.boundsRadius,
         this.enemies,
       );
+      const strike = enemy.consumePendingStrike();
+      if (strike) {
+        this.pendingEnemyStrikes.push(strike);
+      }
+      if (!enemy.isAlive() && !enemy.lootDropped) {
+        enemy.lootDropped = true;
+        this.lootManager.spawnEnemyLoot(
+          enemy.archetype,
+          this.floorNumber,
+          enemy.group.position.x,
+          enemy.group.position.z,
+          this.lootRng,
+        );
+      }
     }
 
     const posAttr = this.emberPoints.geometry.getAttribute(
@@ -2262,6 +2444,15 @@ export class DungeonMap {
       }
     }
 
+    // Baús fechados no minimapa
+    for (let i = 0; i < this.interactiveChests.length; i++) {
+      const chest = this.interactiveChests[i];
+      if (chest.opened) continue;
+      const cc = toCanvas(chest.x, chest.z);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(cc.x - 2.4, cc.y - 2.4, 4.8, 4.8);
+    }
+
     // Esqueletos vivos no minimapa
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
@@ -2311,7 +2502,10 @@ export class DungeonMap {
     }
     this.enemies.length = 0;
     this.enemyHitIds.clear();
+    this.pendingEnemyStrikes.length = 0;
+    this.interactiveChests.length = 0;
     this.hitSparks.length = 0;
+    this.lootManager.dispose();
 
     for (const geo of this.ownedGeometries) {
       geo.dispose();

@@ -27,7 +27,9 @@ export class Input {
   private readonly pendingSkills: SwordSkillSlot[] = [];
   private readonly pcSkillButtons: HTMLElement[] = [];
   private readonly interactBtn: HTMLElement | null;
+  private readonly potionPcBtn: HTMLElement | null;
   private pendingInteract = false;
+  private pendingPotion = false;
   private zoomTarget = 1.0;
 
   private static readonly MIN_ZOOM = 0.72;
@@ -48,7 +50,15 @@ export class Input {
 
     this.interactBtn = document.getElementById('dungeon-action-btn');
     this.interactBtn?.addEventListener('pointerdown', this.onInteractPointerDown);
+
+    this.potionPcBtn = document.getElementById('potion-btn-pc');
+    this.potionPcBtn?.addEventListener('pointerdown', this.onPotionPointerDown);
   }
+
+  private onPotionPointerDown = (event: PointerEvent): void => {
+    event.preventDefault();
+    this.pendingPotion = true;
+  };
 
   private onInteractPointerDown = (event: PointerEvent): void => {
     event.preventDefault();
@@ -74,6 +84,11 @@ export class Input {
         if (!isModalOpen) {
           this.pendingInteract = true;
         }
+        return;
+      }
+
+      if (event.code === 'KeyH' || event.code === 'Digit5') {
+        this.pendingPotion = true;
         return;
       }
 
@@ -140,6 +155,13 @@ export class Input {
     return true;
   }
 
+  public consumePotionTrigger(): boolean {
+    const fromTouch = this.touchControls.consumePotion();
+    const triggered = this.pendingPotion || fromTouch;
+    this.pendingPotion = false;
+    return triggered;
+  }
+
   public consumeTriggeredSkills(): SwordSkillSlot[] {
     const touchSkills = this.touchControls.consumeSkills();
     if (this.pendingSkills.length === 0 && touchSkills.length === 0) return [];
@@ -155,6 +177,7 @@ export class Input {
     target.removeEventListener('blur', this.onBlur);
     target.removeEventListener('wheel', this.onWheel);
     this.interactBtn?.removeEventListener('pointerdown', this.onInteractPointerDown);
+    this.potionPcBtn?.removeEventListener('pointerdown', this.onPotionPointerDown);
     for (const btn of this.pcSkillButtons) {
       btn.removeEventListener('pointerdown', this.onPcSkillPointerDown);
     }

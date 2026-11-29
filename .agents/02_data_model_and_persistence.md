@@ -5,17 +5,20 @@ Atualmente todas as entidades vivem em memória no runtime client-side (TypeScri
 
 - **Player (`src/entities/Player.ts`):**
   - Estado espacial e cinemático: `group` (`THREE.Group`), `radius` (`0.45`), `velocity` (`Vector3`), `targetVelocity` (`Vector3`), `walkSpeed` (`5.8`), `sprintSpeed` (`8.4`), `isSprinting` (`boolean`), impulso direcional (`dashTimer`, `dashSpeed`, `dashDir`).
+  - Vitais e sobrevivência: `hp` / `maxHp` (`120`), `potions` (`3` iniciais, `maxPotions = 5`), `potionCooldown` (`1.8s`), `invulnTimer` (`0.55s` pós-dano e `0.72s` na Ultimate) e `damageFlashTimer`.
   - Estado de animação e combate: `mixer` (`THREE.AnimationMixer`), clipes cíclicos (`Idle`, `Walk`, `Run`), ações one-shot (`AttackSlash`, `AttackSlash2`, `AttackSlash3`, `SkillSpin`, `SkillThrust`, `SkillUlt`, `Dodge`), combo de 3 golpes no Corte Simples (`slashComboStep`, `slashComboWindow`), catálogo `SKILL_CONFIG` (`SwordSkillSlot = 'slash' | 'spin' | 'thrust' | 'ult'`) e `cooldowns` por slot.
   - **PlayerAttackHitbox (`src/entities/Player.ts`):** eventos de colisão ofensiva (`arc` / `circle`, `damage`, `knockback`) consumidos pelo mapa ativo.
-  - **SkeletonEnemy (`src/entities/SkeletonEnemy.ts`):** inimigo esqueleto (`minion`, `rogue`, `warrior`, `champion`) com `hp`/`maxHp`, estados `'patrol' | 'chase' | 'attack' | 'dead'`, `AnimationMixer` e barra de vida 3D.
+  - **SkeletonEnemy (`src/entities/SkeletonEnemy.ts`):** inimigo esqueleto (`minion`, `rogue`, `warrior`, `champion`) com `hp`/`maxHp`, `strikeDamage`/`strikeDelay`/`strikeReach`, estados `'patrol' | 'chase' | 'attack' | 'dead'`, emissão de `EnemyMeleeStrike`, flag `lootDropped`, `AnimationMixer` e barra de vida 3D.
+  - **LootDropManager (`src/entities/LootDrop.ts`):** `CollectedEquipmentItem` (`id`, `name`, `rarity: 'common' | 'rare' | 'epic' | 'legendary'`, `rarityLabel`, `bonusText`, `assetKey`, `floor`) e `LootPickupResult` (`kind: 'gold' | 'potion' | 'equipment'`, `goldAmount?`, `potionPicked?`, `equipment?`, `toastText`, `rarity`).
   - **SwordVfx (`src/entities/SwordVfx.ts`):** efeitos visuais 3D temporizados (`slash`, `spin`, `thrust`, `ult`) acoplados ao `bodyPivot` do jogador.
   - **PlayerEquipmentSockets:** relação 1:1 com grupos anexados aos ossos do esqueleto (`head` → `Head`, `chest` → `Spine2`, `back` → `Spine2`, `rightHand` → `RightHand`, `leftHand` → `LeftHand`).
 - **MoveInput (`src/core/Input.ts`):** `{ x: number, y: number, sprint: boolean }`, unificando teclado e `TouchControls`.
 - **Colisores e Interação (`src/world/Collision.ts`):**
   - `CircleCollider`: `{ x: number, z: number, radius: number }`.
   - `BoxCollider`: `{ minX: number, maxX: number, minZ: number, maxZ: number }`.
-  - `InteractionAction`: `'enter-dungeon' | 'exit-dungeon' | 'next-dungeon-floor'`.
-  - `InteractionZone` / `InteractionPrompt`: `{ x, z, radiusSq, label, action?, actionLabel? }`.
+  - `InteractionAction`: `'enter-dungeon' | 'exit-dungeon' | 'next-dungeon-floor' | 'open-chest'`.
+  - `InteractionZone` / `InteractionPrompt`: `{ x, z, radiusSq, label, action?, actionLabel?, targetId? }`.
+- **Economia em memória (`src/core/Game.ts`):** `bankedGold` (ouro guardado no Salão Real), `expeditionGold` (ouro obtido na masmorra em risco até extração) e `collectedItems: CollectedEquipmentItem[]`.
 - **HubMap (`src/world/HubMap.ts`):**
   - `BannerEntry`: `{ mesh: THREE.Mesh, phase: number }`.
 - **DungeonMap (`src/world/DungeonMap.ts`):**

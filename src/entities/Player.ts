@@ -212,6 +212,16 @@ export class Player {
   private readonly pendingHitboxes: PlayerAttackHitbox[] = [];
   private readonly scheduledPulses: ScheduledAttackPulse[] = [];
 
+  public readonly maxHp = 120;
+  public hp = 120;
+  public readonly maxPotions = 5;
+  public potions = 3;
+  private readonly potionCooldownTotal = 1.8;
+  private potionCooldown = 0;
+  private invulnTimer = 0;
+  private damageFlashTimer = 0;
+  private readonly baseRingMat: THREE.MeshBasicMaterial;
+
   private idleWeightUpper = 1;
   private walkWeightUpper = 0;
   private runWeightUpper = 0;
@@ -224,14 +234,14 @@ export class Player {
 
   constructor() {
     const ringGeo = new THREE.RingGeometry(0.45, 0.54, 36);
-    const ringMat = new THREE.MeshBasicMaterial({
+    this.baseRingMat = new THREE.MeshBasicMaterial({
       color: '#2957a8',
       transparent: true,
       opacity: 0.42,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.baseRing = new THREE.Mesh(ringGeo, ringMat);
+    this.baseRing = new THREE.Mesh(ringGeo, this.baseRingMat);
     this.baseRing.rotation.x = -Math.PI / 2;
     this.baseRing.position.y = 0.02;
     this.group.add(this.baseRing);
@@ -536,6 +546,7 @@ export class Player {
         });
       }
     } else if (slot === 'ult') {
+      this.invulnTimer = Math.max(this.invulnTimer, 0.72);
       this.scheduledPulses.push({
         delay: 0.68,
         id: this.nextAttackId++,
@@ -554,6 +565,70 @@ export class Player {
   public consumeAttackHitboxes(): PlayerAttackHitbox[] {
     if (this.pendingHitboxes.length === 0) return [];
     return this.pendingHitboxes.splice(0, this.pendingHitboxes.length);
+  }
+
+  public takeDamage(
+    amount: number,
+    knockDirX: number,
+    knockDirZ: number,
+    knockStrength: number,
+  ): number {
+    if (amount <= 0 || this.invulnTimer > 0 || this.hp <= 0) return 0;
+
+    const applied = Math.min(this.hp, Math.round(amount));
+    this.hp = Math.max(0, this.hp - applied);
+    this.invulnTimer = 0.55;
+    this.damageFlashTimer = 0.25;
+    this.velocity.x += knockDirX * knockStrength;
+    this.velocity.z += knockDirZ * knockStrength;
+    return applied;
+  }
+
+  public usePotion(): number {
+    if (
+      this.potions <= 0 ||
+      this.potionCooldown > 0 ||
+      this.hp >= this.maxHp ||
+      this.hp <= 0
+    ) {
+      return 0;
+    }
+    this.potions -= 1;
+    this.potionCooldown = this.potionCooldownTotal;
+    return this.heal(45);
+  }
+
+  public heal(amount: number): number {
+    if (amount <= 0 || this.hp <= 0) return 0;
+    const before = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + Math.round(amount));
+    return this.hp - before;
+  }
+
+  public addPotion(): boolean {
+    if (this.potions >= this.maxPotions) return false;
+    this.potions += 1;
+    return true;
+  }
+
+  public restoreFullVitals(): void {
+    this.hp = this.maxHp;
+    this.potions = Math.max(this.potions, 3);
+    this.potionCooldown = 0;
+    this.invulnTimer = 0;
+    this.damageFlashTimer = 0;
+  }
+
+  public getPotionCooldownState(): {
+    remaining: number;
+    total: number;
+    ready: boolean;
+  } {
+    return {
+      remaining: Math.max(0, this.potionCooldown),
+      total: this.potionCooldownTotal,
+      ready: this.potionCooldown <= 0.001,
+    };
   }
 
   public getSkillState(slot: SwordSkillSlot): SkillRuntimeState {
@@ -646,6 +721,15 @@ export class Player {
         this.cooldowns[slot] = Math.max(0, this.cooldowns[slot] - dt);
       }
     }
+    if (this.potionCooldown > 0) {
+      this.potionCooldown = Math.max(0, this.potionCooldown - dt);
+    }
+    if (this.invulnTimer > 0) {
+      this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    }
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+    }
     if (this.slashComboWindow > 0) {
       this.slashComboWindow = Math.max(0, this.slashComboWindow - dt);
       if (this.slashComboWindow === 0) {
@@ -737,6 +821,14 @@ export class Player {
       (bankTarget - this.bodyPivot.rotation.z) * bankAlpha;
 
     this.baseRing.scale.setScalar(1 + Math.sin(elapsed * 2.5) * 0.015);
+    if (this.damageFlashTimer > 0) {
+      const pulse = this.damageFlashTimer / 0.28;
+      this.baseRingMat.color.setHex(0xef4444);
+      this.baseRingMat.opacity = 0.35 + pulse * 0.45;
+    } else {
+      this.baseRingMat.color.setHex(0x2957a8);
+      this.baseRingMat.opacity = 0.35;
+    }
 
     this.swordVfx.update(dt);
     this.updateAnimations(speed, dt);

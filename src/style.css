@@ -889,9 +889,237 @@ body.is-touch .dungeon-prompt {
   text-align: center;
 }
 
+.damage-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(239, 68, 68, 0) 45%,
+    rgba(220, 38, 38, 0.55) 100%
+  );
+  transition: opacity 0.14s ease-out;
+}
+
+.damage-flash.active {
+  opacity: 1;
+}
+
+.hud-vitals-card {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(11, 16, 29, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 210px;
+}
+
+.hp-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hp-bar-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fca5a5;
+}
+
+.hp-bar-track {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  overflow: hidden;
+}
+
+.hp-bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #dc2626, #f43f5e 65%, #fb7185);
+  transition: width 0.18s ease-out;
+}
+
+.hp-bar-text {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f8fafc;
+  min-width: 50px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.loot-counters-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.loot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+}
+
+.loot-pill-gold {
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+}
+
+.loot-pill-run {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(120, 53, 15, 0.45);
+  color: #fef3c7;
+}
+
+.loot-pill-gear {
+  border-color: rgba(167, 139, 250, 0.4);
+  color: #ddd6fe;
+}
+
+.loot-feed {
+  position: fixed;
+  top: 120px;
+  right: 22px;
+  z-index: 22;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(320px, 78vw);
+}
+
+.loot-toast {
+  padding: 7px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+  background: rgba(11, 16, 29, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-left-width: 4px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.loot-toast-common {
+  border-left-color: #cbd5e1;
+}
+
+.loot-toast-rare {
+  border-left-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.loot-toast-epic {
+  border-left-color: #c084fc;
+  color: #f3e8ff;
+}
+
+.loot-toast-legendary {
+  border-left-color: #fbbf24;
+  color: #fef3c7;
+}
+
+.loot-toast-gold {
+  border-left-color: #f59e0b;
+  color: #fde68a;
+}
+
+.loot-toast-heal {
+  border-left-color: #fb7185;
+  color: #ffe4e6;
+}
+
+.loot-toast-danger {
+  border-left-color: #ef4444;
+  color: #fecaca;
+}
+
+.skill-btn-pc.skill-potion {
+  border-color: rgba(244, 63, 94, 0.55);
+}
+
+.skill-btn-pc.is-empty,
+.touch-action-btn.is-empty {
+  opacity: 0.42;
+  filter: grayscale(0.75);
+}
+
+.potion-badge {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  z-index: 3;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(190, 18, 60, 0.92);
+  border: 1px solid rgba(254, 205, 211, 0.7);
+  color: #fff1f2;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 15px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.touch-action-btn.touch-potion-mini {
+  right: 106px;
+  bottom: 162px;
+  width: 52px;
+  height: 52px;
+  border-color: rgba(244, 63, 94, 0.65);
+}
+
 @media (max-width: 820px), (max-height: 520px) {
   .hud-top-left {
     padding: 7px 11px;
+  }
+
+  .hud-vitals-card {
+    margin-top: 6px;
+    padding: 6px 9px;
+    min-width: 170px;
+    gap: 4px;
+  }
+
+  .hp-bar-label,
+  .hp-bar-text,
+  .loot-pill {
+    font-size: 10px;
+  }
+
+  .loot-feed {
+    top: 112px;
+    right: 12px;
+  }
+
+  .loot-toast {
+    font-size: 11px;
+    padding: 5px 9px;
   }
 
   .area-header h1 {

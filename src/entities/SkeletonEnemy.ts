@@ -16,6 +16,13 @@ type WeaponKey =
   | 'dagger_skeleton'
   | 'shield_skeleton';
 
+export interface EnemyMeleeStrike {
+  damage: number;
+  dirX: number;
+  dirZ: number;
+  knockback: number;
+}
+
 interface ArchetypeConfig {
   modelKey: SkeletonModelKey;
   scale: number;
@@ -26,6 +33,9 @@ interface ArchetypeConfig {
   hpBarHeight: number;
   hpBarColor: string;
   attackClip: string;
+  strikeDamage: number;
+  strikeDelay: number;
+  strikeReach: number;
   rightWeapon: WeaponKey;
   rightWeaponHeight: number;
   leftWeapon?: WeaponKey;
@@ -43,6 +53,9 @@ const ARCHETYPE_CONFIG: Record<SkeletonArchetype, ArchetypeConfig> = {
     hpBarHeight: 2.1,
     hpBarColor: '#ef4444',
     attackClip: '1H_Melee_Attack_Slice_Horizontal',
+    strikeDamage: 12,
+    strikeDelay: 0.38,
+    strikeReach: 1.92,
     rightWeapon: 'sword_skeleton',
     rightWeaponHeight: 1.05,
   },
@@ -56,6 +69,9 @@ const ARCHETYPE_CONFIG: Record<SkeletonArchetype, ArchetypeConfig> = {
     hpBarHeight: 2.15,
     hpBarColor: '#f97316',
     attackClip: 'Dualwield_Melee_Attack_Slice',
+    strikeDamage: 14,
+    strikeDelay: 0.3,
+    strikeReach: 1.88,
     rightWeapon: 'dagger_skeleton',
     rightWeaponHeight: 0.72,
     leftWeapon: 'dagger_skeleton',
@@ -71,6 +87,9 @@ const ARCHETYPE_CONFIG: Record<SkeletonArchetype, ArchetypeConfig> = {
     hpBarHeight: 2.35,
     hpBarColor: '#ef4444',
     attackClip: '1H_Melee_Attack_Chop',
+    strikeDamage: 19,
+    strikeDelay: 0.44,
+    strikeReach: 2.02,
     rightWeapon: 'axe_skeleton',
     rightWeaponHeight: 1.25,
     leftWeapon: 'shield_skeleton',
@@ -86,6 +105,9 @@ const ARCHETYPE_CONFIG: Record<SkeletonArchetype, ArchetypeConfig> = {
     hpBarHeight: 2.85,
     hpBarColor: '#a855f7',
     attackClip: '1H_Melee_Attack_Chop',
+    strikeDamage: 28,
+    strikeDelay: 0.46,
+    strikeReach: 2.28,
     rightWeapon: 'axe_skeleton',
     rightWeaponHeight: 1.32,
     leftWeapon: 'shield_skeleton',
@@ -274,6 +296,7 @@ export class SkeletonEnemy {
   public readonly radius: number;
   public readonly maxHp: number;
   public hp: number;
+  public lootDropped = false;
 
   private readonly config: ArchetypeConfig;
   private readonly bodyPivot = new THREE.Group();
@@ -288,6 +311,8 @@ export class SkeletonEnemy {
   private patrolTargetZ: number;
   private patrolWaitTimer: number;
   private attackCooldown = 0;
+  private pendingStrikeTimer = -1;
+  private pendingStrike: EnemyMeleeStrike | null = null;
   private hitFlashTimer = 0;
   private deadTimer = 0;
   private readonly knockbackVel = new THREE.Vector3();
@@ -307,6 +332,7 @@ export class SkeletonEnemy {
 
   private readonly clonedMaterials: ClonedBodyMat[] = [];
   private readonly baseRing: THREE.Mesh;
+  private readonly baseRingMat: THREE.MeshBasicMaterial;
   private readonly hpBarGroup = new THREE.Group();
   private readonly hpFillMesh: THREE.Mesh;
   private readonly ownedGeos: THREE.BufferGeometry[] = [];
@@ -345,7 +371,7 @@ export class SkeletonEnemy {
       this.radius * 1.05,
       24,
     );
-    const ringMat = new THREE.MeshBasicMaterial({
+    this.baseRingMat = new THREE.MeshBasicMaterial({
       color: archetype === 'champion' ? '#c084fc' : '#ef4444',
       transparent: true,
       opacity: archetype === 'champion' ? 0.55 : 0.34,
@@ -353,8 +379,8 @@ export class SkeletonEnemy {
       depthWrite: false,
     });
     this.ownedGeos.push(ringGeo);
-    this.ownedMats.push(ringMat);
-    this.baseRing = new THREE.Mesh(ringGeo, ringMat);
+    this.ownedMats.push(this.baseRingMat);
+    this.baseRing = new THREE.Mesh(ringGeo, this.baseRingMat);
     this.baseRing.rotation.x = -Math.PI / 2;
     this.baseRing.position.y = 0.025;
     this.group.add(this.baseRing);
@@ -575,6 +601,13 @@ export class SkeletonEnemy {
     return this.state !== 'dead';
   }
 
+  public consumePendingStrike(): EnemyMeleeStrike | null {
+    if (!this.pendingStrike) return null;
+    const strike = this.pendingStrike;
+    this.pendingStrike = null;
+    return strike;
+  }
+
   public takeDamage(
     amount: number,
     knockDirX: number,
@@ -598,6 +631,8 @@ export class SkeletonEnemy {
     if (this.hp <= 0) {
       this.state = 'dead';
       this.deadTimer = 0;
+      this.pendingStrikeTimer = -1;
+      this.pendingStrike = null;
       this.hpBarGroup.visible = false;
       this.baseRing.visible = false;
 
@@ -674,6 +709,34 @@ export class SkeletonEnemy {
     const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
     const distFromAnchor = Math.hypot(pos.x - this.anchorX, pos.z - this.anchorZ);
 
+    // Resolve janela de impacto do golpe corpo a corpo telegrafado
+    if (this.pendingStrikeTimer > 0) {
+      this.pendingStrikeTimer -= dt;
+      this.baseRingMat.opacity = 0.85;
+      if (this.pendingStrikeTimer <= 0) {
+        this.pendingStrikeTimer = -1;
+        this.baseRingMat.opacity = this.archetype === 'champion' ? 0.55 : 0.34;
+        if (distToPlayer <= this.config.strikeReach) {
+          const inv = 1 / Math.max(0.001, distToPlayer);
+          const dirX = toPlayerX * inv;
+          const dirZ = toPlayerZ * inv;
+          const fwdX = Math.sin(this.bodyPivot.rotation.y);
+          const fwdZ = Math.cos(this.bodyPivot.rotation.y);
+          const dot = dirX * fwdX + dirZ * fwdZ;
+          if (dot >= -0.25) {
+            this.pendingStrike = {
+              damage: this.config.strikeDamage,
+              dirX,
+              dirZ,
+              knockback: this.archetype === 'champion' ? 6.5 : 4.2,
+            };
+          }
+        }
+      }
+    } else {
+      this.baseRingMat.opacity = this.archetype === 'champion' ? 0.55 : 0.34;
+    }
+
     let desiredVelX = 0;
     let desiredVelZ = 0;
     let isChasing = false;
@@ -688,6 +751,7 @@ export class SkeletonEnemy {
 
         if (this.attackCooldown <= 0 && this.activeOneShot !== this.attackAction) {
           this.playOneShot(this.attackAction);
+          this.pendingStrikeTimer = this.config.strikeDelay;
           this.attackCooldown = 1.45;
         }
       } else {

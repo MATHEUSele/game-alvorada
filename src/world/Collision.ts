@@ -14,12 +14,14 @@ export interface BoxCollider {
 export type InteractionAction =
   | 'enter-dungeon'
   | 'exit-dungeon'
-  | 'next-dungeon-floor';
+  | 'next-dungeon-floor'
+  | 'open-chest';
 
 export interface InteractionPrompt {
   label: string;
   action?: InteractionAction;
   actionLabel?: string;
+  targetId?: number;
 }
 
 export interface InteractionZone extends InteractionPrompt {
@@ -51,6 +53,7 @@ export function findNearbyInteraction(
     label: closest.label,
     action: closest.action,
     actionLabel: closest.actionLabel,
+    targetId: closest.targetId,
   };
 }
 

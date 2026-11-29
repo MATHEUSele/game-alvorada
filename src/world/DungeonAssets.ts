@@ -18,7 +18,17 @@ export type DungeonAssetKey =
   | 'cave_wall_rocks'
   | 'boulder_large'
   | 'mountain_group_1'
-  | 'mountain_group_2';
+  | 'mountain_group_2'
+  | 'chest_closed'
+  | 'chest_open'
+  | 'coin_gold'
+  | 'bag_gold'
+  | 'potion_health'
+  | 'armor_golden'
+  | 'armor_leather'
+  | 'helmet_knight'
+  | 'shield_golden'
+  | 'sword_claymore';
 
 const ASSET_PATHS: Record<DungeonAssetKey, string> = {
   pillar_decorated: 'models/dungeon/pillar_decorated.glb',
@@ -37,6 +47,16 @@ const ASSET_PATHS: Record<DungeonAssetKey, string> = {
   boulder_large: 'models/dungeon/boulder_large.glb',
   mountain_group_1: 'models/dungeon/mountain_group_1.glb',
   mountain_group_2: 'models/dungeon/mountain_group_2.glb',
+  chest_closed: 'models/items/chest_closed.glb',
+  chest_open: 'models/items/chest_open.glb',
+  coin_gold: 'models/items/coin_gold.glb',
+  bag_gold: 'models/items/bag_gold.glb',
+  potion_health: 'models/items/potion_health.glb',
+  armor_golden: 'models/items/armor_golden.glb',
+  armor_leather: 'models/items/armor_leather.glb',
+  helmet_knight: 'models/items/helmet_knight.glb',
+  shield_golden: 'models/items/shield_golden.glb',
+  sword_claymore: 'models/items/sword_claymore.glb',
 };
 
 interface CachedTemplate {
