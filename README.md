@@ -13,6 +13,7 @@
 Inspirado em *AnimA ARPG*, *Diablo* e na estética estilizada de *League of Legends*, com protagonista rigado no Blender, poderes da espada *Dawnblade*, geração procedural de masmorras e inimigos esqueletos animados.
 
 [Por que usar](#-por-que-usar) •
+[Capturas em jogo](#-capturas-em-jogo) •
 [Controles e poderes](#-controles-e-poderes-da-dawnblade) •
 [Fluxo e arquitetura](#-fluxo-e-arquitetura) •
 [Funcionalidades](#-funcionalidades-e-comandos) •
@@ -48,6 +49,30 @@ O **Game Alvorada (Santuário Cinzento)** entrega um protótipo ARPG 3D jogável
 <div align="center">
   <img src="assets/demo.svg" alt="Demonstração de Game Alvorada" width="92%" />
 </div>
+
+---
+
+## 📸 Capturas em jogo
+
+Capturas reais do protótipo rodando direto no navegador mobile (controles touch multi-toque, minimapa isométrico, HUD de HP/ouro da run e combate em tempo real):
+
+<div align="center">
+  <img src="assets/screenshots/01-salao-real.jpg" alt="Salão Real da Alvorada — Home luminosa com controles touch" width="92%" />
+  <br />
+  <sub><b>Salão Real da Alvorada (Home)</b> — rotunda luminosa, barra de HP/ouro e cluster de poderes touch</sub>
+</div>
+
+<br />
+
+| Catacumbas Cinzentas — Entrada | Horda de Esqueletos e Baú Antigo |
+|:---:|:---:|
+| <img src="assets/screenshots/02-catacumbas-entrada.jpg" alt="Entrada das Catacumbas Cinzentas com portal, minimapa e contador de moedas da run" width="100%" /> | <img src="assets/screenshots/03-combate-horda-esqueletos.jpg" alt="Combate contra horda de esqueletos guardando um Baú Antigo" width="100%" /> |
+| <sub>Portal de retorno, minimapa isométrico e contador de moedas da run</sub> | <sub>Esqueletos com barras de vida 3D protegendo um Baú Antigo</sub> |
+
+| Combate, Cooldown Radial e Drops 3D | Coleta de Ouro da Run |
+|:---:|:---:|
+| <img src="assets/screenshots/04-drops-loot-combate.jpg" alt="Abate de Esqueleto Guerreiro com drop 3D no chão e cooldown radial no botão DASH" width="100%" /> | <img src="assets/screenshots/05-coleta-ouro-run.jpg" alt="Coleta de +12 Ouro com toast na tela e contador da run atualizado" width="100%" /> |
+| <sub>Esqueleto derrotado, moeda 3D luminosa no chão e cooldown radial no DASH</sub> | <sub>Toast <code>+12 Ouro</code> e contador da expedição atualizado em tempo real</sub> |
 
 ---
 
@@ -100,7 +125,7 @@ flowchart LR
 ```text
 game-alvorada/
 ├── .agents/                          # Fonte da verdade (config, docs técnicos 01..05, catálogo CC0 e backlog)
-├── assets/                           # Identidade visual do README (banner, logo, demo, showcase e showcase-art)
+├── assets/                           # Identidade visual do README (banner, logo, demo, showcase, showcase-art e screenshots/)
 ├── assets-src/
 │   └── protagonist.blend             # Arquivo fonte editável do protagonista (Blender 5.3.0)
 ├── planejamentos-e-instrucoes/
