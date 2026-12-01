@@ -937,7 +937,9 @@ export class HubMap {
       x: promptPos.x,
       z: promptPos.z,
       radiusSq: 2.9 * 2.9,
-      label: 'Loja Real — Compra e Venda de Equipamentos em breve',
+      label: 'Loja Real — Poções de Vida',
+      action: 'open-potion-shop',
+      actionLabel: 'Abrir Loja',
     });
   }
 

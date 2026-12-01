@@ -15,7 +15,8 @@ export type InteractionAction =
   | 'enter-dungeon'
   | 'exit-dungeon'
   | 'next-dungeon-floor'
-  | 'open-chest';
+  | 'open-chest'
+  | 'open-potion-shop';
 
 export interface InteractionPrompt {
   label: string;

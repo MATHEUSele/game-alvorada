@@ -98,6 +98,12 @@ export class Game {
   private readonly goldRunEl: HTMLElement | null;
   private readonly lootCountEl: HTMLElement | null;
   private readonly lootFeedEl: HTMLElement | null;
+  private readonly potionShopEl: HTMLElement | null;
+  private readonly potionShopGoldEl: HTMLElement | null;
+  private readonly potionShopCountEl: HTMLElement | null;
+  private readonly potionShopBuyBtn: HTMLButtonElement | null;
+  private readonly potionShopCloseBtn: HTMLButtonElement | null;
+  private readonly potionShopMessageEl: HTMLElement | null;
   private readonly skillButtonRefs: SkillButtonRefs[] = [];
   private readonly potionButtonRefs: PotionButtonRefs[] = [];
 
@@ -172,9 +178,17 @@ export class Game {
     this.goldRunEl = document.getElementById('hud-gold-run');
     this.lootCountEl = document.getElementById('hud-loot-count');
     this.lootFeedEl = document.getElementById('loot-feed');
+    this.potionShopEl = document.getElementById('potion-shop');
+    this.potionShopGoldEl = document.getElementById('potion-shop-gold');
+    this.potionShopCountEl = document.getElementById('potion-shop-count');
+    this.potionShopBuyBtn = document.getElementById('potion-shop-buy') as HTMLButtonElement | null;
+    this.potionShopCloseBtn = document.getElementById('potion-shop-close') as HTMLButtonElement | null;
+    this.potionShopMessageEl = document.getElementById('potion-shop-message');
     this.cleanupMobileUi = initMobileUi();
 
     this.returnHubBtn?.addEventListener('click', this.onReturnHubClick);
+    this.potionShopBuyBtn?.addEventListener('click', this.onBuyPotion);
+    this.potionShopCloseBtn?.addEventListener('click', this.closePotionShop);
 
     for (const id of ['potion-btn-pc', 'touch-potion-btn']) {
       const root = document.getElementById(id);
@@ -531,6 +545,8 @@ export class Game {
         this.dungeonMap
       ) {
         this.dungeonMap.openChest(nearbyPrompt.targetId);
+      } else if (nearbyPrompt.action === 'open-potion-shop') {
+        this.openPotionShop();
       }
     }
 
@@ -631,6 +647,7 @@ export class Game {
     if (this.goldBankedEl) {
       this.goldBankedEl.textContent = String(this.bankedGold);
     }
+    this.updatePotionShopHud();
     if (this.goldRunPillEl && this.goldRunEl) {
       const showRunGold =
         this.activeLocation === 'dungeon' || this.expeditionGold > 0;
@@ -668,6 +685,39 @@ export class Game {
           !isEmpty && !potionCd.ready ? potionCd.remaining.toFixed(1) : '';
       }
     }
+  }
+
+  private openPotionShop(): void {
+    if (this.activeLocation !== 'hub' || this.isTransitioning) return;
+    this.updatePotionShopHud();
+    this.potionShopMessageEl?.replaceChildren();
+    this.potionShopEl?.classList.remove('hidden');
+  }
+
+  private closePotionShop = (): void => {
+    this.potionShopEl?.classList.add('hidden');
+  };
+
+  private onBuyPotion = (): void => {
+    const price = 25;
+    if (this.player.potions >= this.player.maxPotions) {
+      if (this.potionShopMessageEl) this.potionShopMessageEl.textContent = 'Você já está com o máximo de poções.';
+      return;
+    }
+    if (this.bankedGold < price) {
+      if (this.potionShopMessageEl) this.potionShopMessageEl.textContent = `Ouro insuficiente. Você precisa de ${price} moedas.`;
+      return;
+    }
+    this.bankedGold -= price;
+    this.player.addPotion();
+    if (this.potionShopMessageEl) this.potionShopMessageEl.textContent = 'Poção comprada!';
+    this.updatePotionShopHud();
+  };
+
+  private updatePotionShopHud(): void {
+    if (this.potionShopGoldEl) this.potionShopGoldEl.textContent = String(this.bankedGold);
+    if (this.potionShopCountEl) this.potionShopCountEl.textContent = `${this.player.potions}/${this.player.maxPotions}`;
+    if (this.potionShopBuyBtn) this.potionShopBuyBtn.disabled = this.player.potions >= this.player.maxPotions;
   }
 
   private triggerRunGoldPulse(): void {
@@ -761,6 +811,8 @@ export class Game {
 
     window.removeEventListener('resize', this.onResize);
     this.returnHubBtn?.removeEventListener('click', this.onReturnHubClick);
+    this.potionShopBuyBtn?.removeEventListener('click', this.onBuyPotion);
+    this.potionShopCloseBtn?.removeEventListener('click', this.closePotionShop);
     this.cleanupMobileUi();
     this.input.dispose(window);
     this.renderer.dispose();

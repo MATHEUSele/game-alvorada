@@ -417,6 +417,22 @@
         </button>
       </div>
 
+      <div id="potion-shop" class="potion-shop hidden" role="dialog" aria-modal="true" aria-labelledby="potion-shop-title">
+        <div class="potion-shop-card">
+          <div class="potion-shop-header">
+            <h2 id="potion-shop-title">Loja Real</h2>
+            <button id="potion-shop-close" class="qr-close-btn" type="button" aria-label="Fechar">×</button>
+          </div>
+          <p class="potion-shop-subtitle">Poções de Vida</p>
+          <div class="potion-shop-stats">
+            <span>Ouro: <strong id="potion-shop-gold">0</strong></span>
+            <span>Poções: <strong id="potion-shop-count">3/5</strong></span>
+          </div>
+          <button id="potion-shop-buy" class="potion-shop-buy" type="button">Comprar 1 poção — 25 ouro</button>
+          <p id="potion-shop-message" class="potion-shop-message" aria-live="polite"></p>
+        </div>
+      </div>
+
       <!-- Modal QR Code para abrir direto no celular -->
       <div
         id="qr-modal"
