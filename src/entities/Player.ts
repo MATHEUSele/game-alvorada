@@ -164,6 +164,12 @@ interface SplitActionPair {
   lower: THREE.AnimationAction;
 }
 
+interface DeathMaterialState {
+  mat: THREE.Material;
+  origTransparent: boolean;
+  origOpacity: number;
+}
+
 export class Player {
   public readonly group = new THREE.Group();
   public readonly radius = 0.45;
@@ -191,6 +197,7 @@ export class Player {
 
   private activeSlashPair: SplitActionPair | null = null;
   private activeFullAction: THREE.AnimationAction | null = null;
+  private deathAction: THREE.AnimationAction | null = null;
   private activeSkillSlot: SwordSkillSlot | null = null;
   private activeSkillLabel: string | null = null;
 
@@ -220,6 +227,9 @@ export class Player {
   private potionCooldown = 0;
   private invulnTimer = 0;
   private damageFlashTimer = 0;
+  private isDying = false;
+  private deathElapsed = 0;
+  private readonly deathMaterialStates: DeathMaterialState[] = [];
   private readonly baseRingMat: THREE.MeshBasicMaterial;
 
   private idleWeightUpper = 1;
@@ -303,6 +313,7 @@ export class Player {
       modelUrl,
       (gltf) => {
         const modelRoot = gltf.scene;
+        const seenMaterials = new Set<THREE.Material>();
 
         modelRoot.traverse((obj) => {
           if (obj instanceof THREE.Mesh) {
@@ -310,6 +321,18 @@ export class Player {
             obj.receiveShadow = true;
             if (obj instanceof THREE.SkinnedMesh) {
               obj.frustumCulled = false;
+            }
+            const mats = Array.isArray(obj.material)
+              ? obj.material
+              : [obj.material];
+            for (const mat of mats) {
+              if (!mat || seenMaterials.has(mat)) continue;
+              seenMaterials.add(mat);
+              this.deathMaterialStates.push({
+                mat,
+                origTransparent: mat.transparent,
+                origOpacity: mat.opacity,
+              });
             }
           }
         });
@@ -416,7 +439,16 @@ export class Player {
       this.fullBodyActions.set(name, action);
     }
 
+    const deathClip = findClip('Death') ?? findClip('Die') ?? findClip('Defeat');
+    if (deathClip) {
+      const action = mixer.clipAction(deathClip);
+      action.setLoop(THREE.LoopOnce, 1);
+      action.clampWhenFinished = true;
+      this.deathAction = action;
+    }
+
     mixer.addEventListener('finished', (event) => {
+      if (this.deathAction && event.action === this.deathAction) return;
       if (this.activeSlashPair && event.action === this.activeSlashPair.upper) {
         this.activeSlashPair.upper.fadeOut(0.12);
         this.activeSlashPair.lower.fadeOut(0.12);
@@ -451,7 +483,7 @@ export class Player {
   }
 
   public useSkill(slot: SwordSkillSlot, aimWorldDir?: THREE.Vector3): boolean {
-    if (this.cooldowns[slot] > 0) return false;
+    if (this.isDying || this.cooldowns[slot] > 0) return false;
 
     if (this.activeSkillSlot !== null && this.activeSkillSlot !== 'slash') {
       return false;
@@ -573,7 +605,9 @@ export class Player {
     knockDirZ: number,
     knockStrength: number,
   ): number {
-    if (amount <= 0 || this.invulnTimer > 0 || this.hp <= 0) return 0;
+    if (this.isDying || amount <= 0 || this.invulnTimer > 0 || this.hp <= 0) {
+      return 0;
+    }
 
     const applied = Math.min(this.hp, Math.round(amount));
     this.hp = Math.max(0, this.hp - applied);
@@ -586,6 +620,7 @@ export class Player {
 
   public usePotion(): number {
     if (
+      this.isDying ||
       this.potions <= 0 ||
       this.potionCooldown > 0 ||
       this.hp >= this.maxHp ||
@@ -599,7 +634,7 @@ export class Player {
   }
 
   public heal(amount: number): number {
-    if (amount <= 0 || this.hp <= 0) return 0;
+    if (this.isDying || amount <= 0 || this.hp <= 0) return 0;
     const before = this.hp;
     this.hp = Math.min(this.maxHp, this.hp + Math.round(amount));
     return this.hp - before;
@@ -611,7 +646,65 @@ export class Player {
     return true;
   }
 
+  public isDead(): boolean {
+    return this.isDying || this.hp <= 0;
+  }
+
+  public startDeath(): boolean {
+    if (this.isDying) return false;
+    this.isDying = true;
+    this.deathElapsed = 0;
+    this.hp = 0;
+    this.invulnTimer = 0;
+    this.damageFlashTimer = 0.28;
+    this.isSprinting = false;
+    this.targetVelocity.set(0, 0, 0);
+    this.dashTimer = 0;
+    this.dashSpeed = 0;
+    this.thrustAttackId = 0;
+    this.pendingHitboxes.length = 0;
+    this.scheduledPulses.length = 0;
+    this.activeSkillSlot = null;
+    this.activeSkillLabel = null;
+    this.stopActiveOneShots();
+
+    if (this.deathAction) {
+      this.deathAction.reset();
+      this.deathAction.setEffectiveTimeScale(1);
+      this.deathAction.setEffectiveWeight(1);
+      this.deathAction.fadeIn(0.08).play();
+    }
+
+    return true;
+  }
+
+  public resetDeathState(): void {
+    this.isDying = false;
+    this.deathElapsed = 0;
+    this.isSprinting = false;
+
+    if (this.deathAction) {
+      this.deathAction.stop();
+    }
+
+    this.bodyPivot.visible = true;
+    this.bodyPivot.position.set(0, 0, 0);
+    this.bodyPivot.rotation.x = 0;
+    this.bodyPivot.rotation.z = 0;
+    this.bodyPivot.scale.set(1, 1, 1);
+
+    for (const entry of this.deathMaterialStates) {
+      entry.mat.transparent = entry.origTransparent;
+      entry.mat.opacity = entry.origOpacity;
+      entry.mat.needsUpdate = true;
+    }
+
+    this.baseRingMat.color.setHex(0x2957a8);
+    this.baseRingMat.opacity = 0.35;
+  }
+
   public restoreFullVitals(): void {
+    this.resetDeathState();
     this.hp = this.maxHp;
     this.potions = Math.max(this.potions, 3);
     this.potionCooldown = 0;
@@ -663,6 +756,7 @@ export class Player {
   }
 
   public triggerAction(name: PlayerOneShotAction): boolean {
+    if (this.isDying) return false;
     if (name === 'AttackSlash' || name === 'AttackSlash2' || name === 'AttackSlash3') {
       const pair = this.slashPairs.get(name);
       if (!pair) return false;
@@ -716,6 +810,57 @@ export class Player {
     dt: number,
     elapsed: number,
   ): void {
+    if (this.isDying) {
+      this.deathElapsed += dt;
+      const damp = Math.exp(-8 * dt);
+      this.velocity.multiplyScalar(damp);
+      this.group.position.x += this.velocity.x * dt;
+      this.group.position.z += this.velocity.z * dt;
+      this.swordVfx.update(dt);
+
+      const fadeT = THREE.MathUtils.clamp(
+        (this.deathElapsed - 0.85) / 0.8,
+        0,
+        1,
+      );
+
+      this.baseRingMat.color.setHex(0xef4444);
+      this.baseRingMat.opacity = Math.max(0.05, 0.55 * (1 - fadeT));
+
+      if (this.deathAction) {
+        this.idleWeightUpper = 0;
+        this.walkWeightUpper = 0;
+        this.runWeightUpper = 0;
+        this.idleWeightLower = 0;
+        this.walkWeightLower = 0;
+        this.runWeightLower = 0;
+        this.mixer?.update(dt);
+      } else {
+        const fallT = THREE.MathUtils.clamp(this.deathElapsed / 0.65, 0, 1);
+        const fallEase = 1 - Math.pow(1 - fallT, 3);
+        this.bodyPivot.rotation.x = -fallEase * (Math.PI * 0.46);
+        this.bodyPivot.rotation.z = fallEase * 0.24;
+        this.bodyPivot.position.y = -fallEase * 0.22;
+
+        const scale = 1 - fadeT * 0.14;
+        this.bodyPivot.scale.setScalar(scale);
+
+        for (const entry of this.deathMaterialStates) {
+          if (fadeT > 0) {
+            entry.mat.transparent = true;
+            entry.mat.opacity = entry.origOpacity * (1 - fadeT);
+            entry.mat.needsUpdate = true;
+          }
+        }
+        if (fadeT >= 1) {
+          this.bodyPivot.visible = false;
+        }
+
+        this.mixer?.update(dt * Math.max(0, 1 - fallT * 1.4));
+      }
+      return;
+    }
+
     for (const slot of ['slash', 'spin', 'thrust', 'ult'] as const) {
       if (this.cooldowns[slot] > 0) {
         this.cooldowns[slot] = Math.max(0, this.cooldowns[slot] - dt);

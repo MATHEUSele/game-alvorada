@@ -59,6 +59,28 @@
 
       <div class="vignette" aria-hidden="true"></div>
       <div id="damage-flash" class="damage-flash" aria-hidden="true"></div>
+      <div
+        id="defeat-overlay"
+        class="defeat-overlay"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="defeat-title"
+        aria-hidden="true"
+      >
+        <div class="defeat-content">
+          <span class="defeat-eyebrow">EXPEDIÇÃO INTERROMPIDA</span>
+          <h2 id="defeat-title" class="defeat-title">VOCÊ TOMBOU</h2>
+          <div class="defeat-gold-summary">
+            <span class="defeat-stat defeat-stat-saved">
+              Ouro recuperado: <strong id="defeat-gold-saved">0</strong>
+            </span>
+            <span class="defeat-stat defeat-stat-lost">
+              Ouro perdido: <strong id="defeat-gold-lost">0</strong>
+            </span>
+          </div>
+          <p class="defeat-subtitle">Retornando ao Salão Real...</p>
+        </div>
+      </div>
       <div id="screen-fade" class="screen-fade" aria-hidden="true"></div>
 
       <div class="hud-top-left-stack">
@@ -87,8 +109,14 @@
               id="hud-gold-run-pill"
               class="loot-pill loot-pill-run hidden"
               title="Ouro em risco nesta descida"
+              aria-label="Ouro da run atual: +0 moedas"
+              aria-live="polite"
             >
-              <span class="loot-dot risk-dot"></span>
+              <svg class="run-coin-icon" viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="10" cy="10" r="8.5" fill="url(#ico-gold)" stroke="#fef3c7" stroke-width="1.3" />
+                <circle cx="10" cy="10" r="5.3" fill="none" stroke="#92400e" stroke-width="1.1" opacity="0.65" />
+                <path d="M10 6.5V13.5" stroke="#fef3c7" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
               <span id="hud-gold-run">+0</span>
             </span>
             <span class="loot-pill loot-pill-bag" title="Equipamentos coletados">

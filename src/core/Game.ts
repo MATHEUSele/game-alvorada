@@ -40,6 +40,7 @@ interface PotionButtonRefs {
 type ToastTone = LootRarity | 'gold' | 'heal' | 'danger';
 
 const EMPTY_BOX_COLLIDERS: readonly BoxCollider[] = [];
+const ZERO_MOVE_VEC = new THREE.Vector3(0, 0, 0);
 
 export class Game {
   private readonly renderer: THREE.WebGLRenderer;
@@ -62,11 +63,15 @@ export class Game {
   private activeLocation: 'hub' | 'dungeon' = 'hub';
   private currentFloor = 0;
   private isTransitioning = false;
+  private isPlayerDying = false;
   private readonly transitionTimers: number[] = [];
   private readonly toastTimers: number[] = [];
+  private deathSequenceTimer: number | null = null;
+  private goldPulseTimer: number | null = null;
 
   private bankedGold = 0;
   private expeditionGold = 0;
+  private lastDisplayedRunGold = -1;
   private readonly collectedItems: CollectedEquipmentItem[] = [];
   private damageFlashTimer = 0;
 
@@ -75,6 +80,9 @@ export class Game {
   private readonly areaTitleEl: HTMLElement | null;
   private readonly areaSubtitleEl: HTMLElement | null;
   private readonly screenFadeEl: HTMLElement | null;
+  private readonly defeatOverlayEl: HTMLElement | null;
+  private readonly defeatGoldSavedEl: HTMLElement | null;
+  private readonly defeatGoldLostEl: HTMLElement | null;
   private readonly damageFlashEl: HTMLElement | null;
   private readonly minimapCanvas: HTMLCanvasElement | null;
   private readonly minimapCtx: CanvasRenderingContext2D | null;
@@ -144,6 +152,9 @@ export class Game {
     this.areaTitleEl = document.getElementById('area-title');
     this.areaSubtitleEl = document.getElementById('area-subtitle');
     this.screenFadeEl = document.getElementById('screen-fade');
+    this.defeatOverlayEl = document.getElementById('defeat-overlay');
+    this.defeatGoldSavedEl = document.getElementById('defeat-gold-saved');
+    this.defeatGoldLostEl = document.getElementById('defeat-gold-lost');
     this.damageFlashEl = document.getElementById('damage-flash');
     this.minimapCanvas = document.getElementById(
       'dungeon-minimap',
@@ -193,10 +204,44 @@ export class Game {
   }
 
   private onReturnHubClick = (): void => {
-    if (this.activeLocation === 'dungeon' && !this.isTransitioning) {
+    if (
+      this.activeLocation === 'dungeon' &&
+      !this.isTransitioning &&
+      !this.isPlayerDying
+    ) {
       this.transitionToHub();
     }
   };
+
+  private startDeathSequence(): void {
+    if (this.isPlayerDying || this.isTransitioning) return;
+
+    this.isPlayerDying = true;
+    this.player.startDeath();
+    this.dungeonPromptEl?.classList.remove('visible', 'is-actionable');
+
+    const salvagedGold = Math.floor(this.expeditionGold * 0.5);
+    const lostGold = this.expeditionGold - salvagedGold;
+
+    if (this.defeatGoldSavedEl) {
+      this.defeatGoldSavedEl.textContent = String(salvagedGold);
+    }
+    if (this.defeatGoldLostEl) {
+      this.defeatGoldLostEl.textContent = String(lostGold);
+    }
+    if (this.defeatOverlayEl) {
+      this.defeatOverlayEl.classList.add('visible');
+      this.defeatOverlayEl.setAttribute('aria-hidden', 'false');
+    }
+
+    if (this.deathSequenceTimer !== null) {
+      clearTimeout(this.deathSequenceTimer);
+    }
+    this.deathSequenceTimer = window.setTimeout(() => {
+      this.deathSequenceTimer = null;
+      this.transitionToHub(true);
+    }, 1850);
+  }
 
   private runWithFade(swapScene: () => void): void {
     if (this.isTransitioning) return;
@@ -288,6 +333,10 @@ export class Game {
         );
       }
 
+      this.isPlayerDying = false;
+      this.defeatOverlayEl?.classList.remove('visible');
+      this.defeatOverlayEl?.setAttribute('aria-hidden', 'true');
+      this.lastDisplayedRunGold = -1;
       this.player.restoreFullVitals();
       this.damageFlashTimer = 0;
       this.damageFlashEl?.classList.remove('active');
@@ -346,25 +395,32 @@ export class Game {
 
     const moveInput = this.input.getMoveInput();
     if (!this.isTransitioning) {
-      this.isoCamera.screenInputToWorld(
-        moveInput.x,
-        moveInput.y,
-        this.moveWorldVec,
-      );
+      if (this.isPlayerDying) {
+        this.input.consumeTriggeredSkills();
+        this.input.consumePotionTrigger();
+        this.input.consumeInteract();
+        this.player.update(ZERO_MOVE_VEC, false, dt, this.elapsed);
+      } else {
+        this.isoCamera.screenInputToWorld(
+          moveInput.x,
+          moveInput.y,
+          this.moveWorldVec,
+        );
 
-      const triggeredSkills = this.input.consumeTriggeredSkills();
-      for (const slot of triggeredSkills) {
-        this.player.useSkill(slot, this.moveWorldVec);
-      }
-
-      if (this.input.consumePotionTrigger()) {
-        const healed = this.player.usePotion();
-        if (healed > 0) {
-          this.pushLootToast(`Poção usada: +${healed} HP`, 'heal');
+        const triggeredSkills = this.input.consumeTriggeredSkills();
+        for (const slot of triggeredSkills) {
+          this.player.useSkill(slot, this.moveWorldVec);
         }
-      }
 
-      this.player.update(this.moveWorldVec, moveInput.sprint, dt, this.elapsed);
+        if (this.input.consumePotionTrigger()) {
+          const healed = this.player.usePotion();
+          if (healed > 0) {
+            this.pushLootToast(`Poção usada: +${healed} HP`, 'heal');
+          }
+        }
+
+        this.player.update(this.moveWorldVec, moveInput.sprint, dt, this.elapsed);
+      }
 
       const pos = {
         x: this.player.group.position.x,
@@ -402,7 +458,9 @@ export class Game {
 
     const hitboxes = this.player.consumeAttackHitboxes();
     if (this.activeLocation === 'dungeon' && this.dungeonMap) {
-      this.dungeonMap.applyPlayerHitboxes(hitboxes);
+      if (!this.isPlayerDying) {
+        this.dungeonMap.applyPlayerHitboxes(hitboxes);
+      }
       this.dungeonMap.update(
         dt,
         this.elapsed,
@@ -411,30 +469,34 @@ export class Game {
       );
 
       const strikes = this.dungeonMap.consumeEnemyStrikes();
-      for (const strike of strikes) {
-        const dealt = this.player.takeDamage(
-          strike.damage,
-          strike.dirX,
-          strike.dirZ,
-          strike.knockback,
-        );
-        if (dealt > 0) {
-          this.damageFlashTimer = 0.24;
-          if (this.player.hp <= 0 && !this.isTransitioning) {
-            this.transitionToHub(true);
-            break;
+      if (!this.isPlayerDying) {
+        for (const strike of strikes) {
+          const dealt = this.player.takeDamage(
+            strike.damage,
+            strike.dirX,
+            strike.dirZ,
+            strike.knockback,
+          );
+          if (dealt > 0) {
+            this.damageFlashTimer = 0.24;
+            if (this.player.hp <= 0) {
+              this.startDeathSequence();
+              break;
+            }
           }
         }
       }
 
-      const pickups = this.dungeonMap.updateLoot(
-        dt,
-        this.elapsed,
-        this.player.group.position,
-        this.player.potions < this.player.maxPotions,
-      );
-      for (const pickup of pickups) {
-        this.applyLootPickup(pickup);
+      if (!this.isPlayerDying) {
+        const pickups = this.dungeonMap.updateLoot(
+          dt,
+          this.elapsed,
+          this.player.group.position,
+          this.player.potions < this.player.maxPotions,
+        );
+        for (const pickup of pickups) {
+          this.applyLootPickup(pickup);
+        }
       }
     } else {
       this.hubMap.update(dt, this.elapsed, this.player.group.position);
@@ -447,11 +509,16 @@ export class Game {
       this.damageFlashEl?.classList.remove('active');
     }
 
-    const nearbyPrompt = activeMap.getNearbyInteractionPrompt(
-      this.player.group.position,
-    );
+    const nearbyPrompt = this.isPlayerDying
+      ? null
+      : activeMap.getNearbyInteractionPrompt(this.player.group.position);
     const interacted = this.input.consumeInteract();
-    if (interacted && nearbyPrompt?.action && !this.isTransitioning) {
+    if (
+      interacted &&
+      nearbyPrompt?.action &&
+      !this.isTransitioning &&
+      !this.isPlayerDying
+    ) {
       if (nearbyPrompt.action === 'enter-dungeon') {
         this.transitionToDungeon(1);
       } else if (nearbyPrompt.action === 'next-dungeon-floor') {
@@ -495,14 +562,18 @@ export class Game {
   ): void {
     if (this.analogKnob) {
       const radiusPx = 13;
-      const offsetX = inputX * radiusPx;
-      const offsetY = -inputY * radiusPx;
+      const knobX = this.isPlayerDying ? 0 : inputX;
+      const knobY = this.isPlayerDying ? 0 : inputY;
+      const offsetX = knobX * radiusPx;
+      const offsetY = -knobY * radiusPx;
       this.analogKnob.style.transform = `translate(calc(-50% + ${offsetX.toFixed(1)}px), calc(-50% + ${offsetY.toFixed(1)}px))`;
     }
 
     if (this.moveStateEl) {
       const skillLabel = this.player.getActiveSkillLabel();
-      if (skillLabel) {
+      if (this.isPlayerDying) {
+        this.moveStateEl.textContent = 'Tombou';
+      } else if (skillLabel) {
         this.moveStateEl.textContent = skillLabel;
       } else if (this.player.isRunning()) {
         this.moveStateEl.textContent = 'Correndo';
@@ -564,7 +635,14 @@ export class Game {
       const showRunGold =
         this.activeLocation === 'dungeon' || this.expeditionGold > 0;
       this.goldRunPillEl.classList.toggle('hidden', !showRunGold);
-      this.goldRunEl.textContent = String(this.expeditionGold);
+      if (this.expeditionGold !== this.lastDisplayedRunGold) {
+        this.lastDisplayedRunGold = this.expeditionGold;
+        this.goldRunEl.textContent = `+${this.expeditionGold}`;
+        this.goldRunPillEl.setAttribute(
+          'aria-label',
+          `Ouro da run atual: +${this.expeditionGold} moedas`,
+        );
+      }
     }
     if (this.lootCountEl) {
       this.lootCountEl.textContent = String(this.collectedItems.length);
@@ -592,9 +670,26 @@ export class Game {
     }
   }
 
+  private triggerRunGoldPulse(): void {
+    if (!this.goldRunPillEl) return;
+
+    this.goldRunPillEl.classList.remove('is-gain');
+    void this.goldRunPillEl.offsetWidth;
+    this.goldRunPillEl.classList.add('is-gain');
+
+    if (this.goldPulseTimer !== null) {
+      clearTimeout(this.goldPulseTimer);
+    }
+    this.goldPulseTimer = window.setTimeout(() => {
+      this.goldPulseTimer = null;
+      this.goldRunPillEl?.classList.remove('is-gain');
+    }, 420);
+  }
+
   private applyLootPickup(pickup: LootPickupResult): void {
     if (pickup.kind === 'gold' && pickup.goldAmount) {
       this.expeditionGold += pickup.goldAmount;
+      this.triggerRunGoldPulse();
       this.pushLootToast(pickup.toastText, 'gold');
     } else if (pickup.kind === 'potion') {
       if (this.player.addPotion()) {
@@ -639,6 +734,14 @@ export class Game {
       clearTimeout(id);
     }
     this.toastTimers.length = 0;
+    if (this.deathSequenceTimer !== null) {
+      clearTimeout(this.deathSequenceTimer);
+      this.deathSequenceTimer = null;
+    }
+    if (this.goldPulseTimer !== null) {
+      clearTimeout(this.goldPulseTimer);
+      this.goldPulseTimer = null;
+    }
 
     if (this.dungeonMap) {
       this.dungeonMap.dispose();

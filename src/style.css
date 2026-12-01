@@ -106,7 +106,8 @@ body.in-dungeon .vignette {
 
 .dungeon-minimap.hidden,
 .hud-btn.hidden,
-.dungeon-action-btn.hidden {
+.dungeon-action-btn.hidden,
+.loot-pill.hidden {
   display: none !important;
 }
 
@@ -986,9 +987,143 @@ body.is-touch .dungeon-prompt {
 }
 
 .loot-pill-run {
-  border-color: rgba(245, 158, 11, 0.55);
-  background: rgba(120, 53, 15, 0.45);
-  color: #fef3c7;
+  border-color: var(--gold-soft);
+  background: linear-gradient(135deg, rgba(120, 53, 15, 0.72), var(--panel-bg));
+  color: var(--gold);
+  box-shadow: 0 2px 10px rgba(240, 202, 120, 0.14);
+  transition: transform 0.2s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.loot-pill-run.is-gain {
+  animation: runGoldGainPulse 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.run-coin-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 4px rgba(251, 191, 36, 0.45));
+}
+
+@keyframes runGoldGainPulse {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 2px 10px rgba(240, 202, 120, 0.14);
+  }
+  40% {
+    transform: scale(1.13);
+    border-color: #fde68a;
+    box-shadow: 0 0 16px rgba(251, 191, 36, 0.65);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 2px 10px rgba(240, 202, 120, 0.14);
+  }
+}
+
+.defeat-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  opacity: 0;
+  background: radial-gradient(
+    circle at 50% 45%,
+    rgba(127, 29, 29, 0.28) 0%,
+    rgba(10, 12, 22, 0.78) 58%,
+    rgba(5, 6, 12, 0.92) 100%
+  );
+  backdrop-filter: blur(2px);
+  transition: opacity 0.48s ease-out;
+}
+
+.defeat-overlay.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.defeat-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  max-width: min(440px, 92vw);
+  padding: 24px 28px;
+  border-radius: 14px;
+  background: rgba(12, 15, 28, 0.76);
+  border: 1px solid rgba(248, 113, 113, 0.38);
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, 0.65),
+    inset 0 0 32px rgba(185, 28, 28, 0.16);
+  transform: translateY(16px) scale(0.96);
+  opacity: 0;
+  transition:
+    transform 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.12s,
+    opacity 0.5s ease-out 0.12s;
+}
+
+.defeat-overlay.visible .defeat-content {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+.defeat-eyebrow {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #fca5a5;
+}
+
+.defeat-title {
+  font-size: clamp(28px, 5vw, 42px);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #fecaca;
+  text-shadow:
+    0 2px 18px rgba(220, 38, 38, 0.65),
+    0 2px 6px rgba(0, 0, 0, 0.85);
+}
+
+.defeat-gold-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 16px;
+  margin-top: 4px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+}
+
+.defeat-stat {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  font-variant-numeric: tabular-nums;
+}
+
+.defeat-stat-saved {
+  border-color: var(--gold-soft);
+  color: var(--gold);
+}
+
+.defeat-stat-lost {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
+}
+
+.defeat-subtitle {
+  margin-top: 4px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
 }
 
 .loot-pill-gear {
@@ -1110,6 +1245,20 @@ body.is-touch .dungeon-prompt {
   .hp-bar-text,
   .loot-pill {
     font-size: 10px;
+  }
+
+  .run-coin-icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  .defeat-content {
+    padding: 18px 18px;
+  }
+
+  .defeat-gold-summary {
+    font-size: 12px;
+    gap: 8px 10px;
   }
 
   .loot-feed {
