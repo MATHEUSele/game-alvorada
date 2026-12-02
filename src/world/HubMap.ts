@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { QualitySettings } from '../core/PerformanceProfile';
 import {
   findNearbyInteraction,
   type BoxCollider,
@@ -40,7 +41,10 @@ export class HubMap {
   private readonly wallRadius = 17.4;
   private readonly floorRadius = 17.8;
 
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly lastSunFocus = new THREE.Vector3(Infinity, 0, Infinity);
+  private currentShadowMapSize = 2048;
   private readonly interactionZones: InteractionZone[] = [];
   private readonly banners: BannerEntry[] = [];
   private portalSealRing!: THREE.Mesh;
@@ -51,13 +55,15 @@ export class HubMap {
   private dustPositions!: Float32Array;
   private dustSeeds!: Float32Array;
   private readonly dustCount = 220;
+  private activeDustCount = 220;
 
   private petalPoints!: THREE.Points;
   private petalPositions!: Float32Array;
   private petalSeeds!: Float32Array;
   private readonly petalCount = 130;
+  private activePetalCount = 130;
 
-  constructor(maxAnisotropy: number) {
+  constructor(maxAnisotropy: number, quality?: QualitySettings) {
     const doorAngles = [0, -66 * DEG2RAD, 66 * DEG2RAD];
     const textures = createHallTextures(
       this.floorRadius,
@@ -66,8 +72,8 @@ export class HubMap {
     );
 
     // Iluminação clara e envolvente estilo Salão do Rei Mago (Black Clover)
-    const hemi = new THREE.HemisphereLight('#f2f7ff', '#ddd2be', 1.32);
-    this.group.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight('#f2f7ff', '#ddd2be', 1.32);
+    this.group.add(this.hemiLight);
 
     // Luz solar diagonal vinda da lateral direita/nordeste atravessando os janelões
     this.sunLight = new THREE.DirectionalLight('#fff0cc', 2.15);
@@ -218,6 +224,10 @@ export class HubMap {
 
     // Poeira dourada fina flutuando na luz do sol
     this.buildSunlitDust();
+
+    if (quality) {
+      this.applyQuality(quality);
+    }
   }
 
   private buildCurvedHallWalls(
@@ -716,6 +726,7 @@ export class HubMap {
     door.add(sealCore);
 
     this.portalLight = new THREE.PointLight('#6db3ff', 3.4, 9.5, 1.5);
+    this.portalLight.castShadow = false;
     this.portalLight.position.set(0, 3.0, 1.5);
     door.add(this.portalLight);
 
@@ -1464,10 +1475,44 @@ export class HubMap {
     return findNearbyInteraction(this.interactionZones, pos);
   }
 
+  public applyQuality(settings: QualitySettings): void {
+    this.sunLight.castShadow = settings.shadowsEnabled;
+    if (this.currentShadowMapSize !== settings.shadowMapSize) {
+      this.currentShadowMapSize = settings.shadowMapSize;
+      this.sunLight.shadow.mapSize.set(
+        settings.shadowMapSize,
+        settings.shadowMapSize,
+      );
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+
+    this.hemiLight.intensity = settings.shadowsEnabled ? 1.32 : 1.52;
+
+    this.activeDustCount = Math.max(
+      24,
+      Math.round(this.dustCount * settings.emberRatio),
+    );
+    this.dustPoints.geometry.setDrawRange(0, this.activeDustCount);
+
+    this.activePetalCount = Math.max(
+      20,
+      Math.round(this.petalCount * settings.emberRatio),
+    );
+    this.petalPoints.geometry.setDrawRange(0, this.activePetalCount);
+  }
+
   public update(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
-    // Mantém as sombras solares acompanhando o jogador com máxima nitidez
-    this.sunLight.position.set(playerPos.x + 22, 18, playerPos.z - 15);
-    this.sunLight.target.position.copy(playerPos);
+    // Atualiza a âncora solar somente quando o jogador se desloca > 0.25m
+    const dxSun = playerPos.x - this.lastSunFocus.x;
+    const dzSun = playerPos.z - this.lastSunFocus.z;
+    if (dxSun * dxSun + dzSun * dzSun > 0.0625) {
+      this.lastSunFocus.copy(playerPos);
+      this.sunLight.position.set(playerPos.x + 22, 18, playerPos.z - 15);
+      this.sunLight.target.position.copy(playerPos);
+    }
 
     // Pulso elegante no selo arcano do Grande Portal
     const pulse = Math.sin(elapsed * 2.2) * 0.5 + 0.5;
@@ -1488,7 +1533,7 @@ export class HubMap {
     const posAttr = this.dustPoints.geometry.getAttribute(
       'position',
     ) as THREE.BufferAttribute;
-    for (let i = 0; i < this.dustCount; i++) {
+    for (let i = 0; i < this.activeDustCount; i++) {
       const idx = i * 3;
       const seed = this.dustSeeds[i];
       this.dustPositions[idx + 1] += dt * (0.16 + (i % 4) * 0.04);
@@ -1505,7 +1550,7 @@ export class HubMap {
     const petalAttr = this.petalPoints.geometry.getAttribute(
       'position',
     ) as THREE.BufferAttribute;
-    for (let i = 0; i < this.petalCount; i++) {
+    for (let i = 0; i < this.activePetalCount; i++) {
       const idx = i * 3;
       const seed = this.petalSeeds[i];
       this.petalPositions[idx + 1] -= dt * (0.24 + (i % 3) * 0.05);

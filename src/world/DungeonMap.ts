@@ -6,6 +6,10 @@ import {
   type LootPickupResult,
 } from '../entities/LootDrop';
 import {
+  createQualitySettings,
+  type QualitySettings,
+} from '../core/PerformanceProfile';
+import {
   SkeletonEnemy,
   skeletonAssetLibrary,
   type EnemyMeleeStrike,
@@ -532,9 +536,41 @@ interface InteractiveChest {
   z: number;
   onPedestal: boolean;
   opened: boolean;
+  sector: DungeonSector;
   zone: InteractionZone;
   closedAnchor: THREE.Group;
   openAnchor: THREE.Group;
+}
+
+interface PortalLightEntry {
+  light: THREE.PointLight;
+  baseIntensity: number;
+}
+
+interface DungeonSector {
+  id: string;
+  index: number;
+  kind: 'room' | 'corridor';
+  roomId: number | null;
+  connectedRoomIds: number[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  centerX: number;
+  centerZ: number;
+  group: THREE.Group;
+  active: boolean;
+  boxColliders: BoxCollider[];
+  circleColliders: CircleCollider[];
+  interactionZones: InteractionZone[];
+  fireSources: FireSource[];
+  flames: AnimatedFlame[];
+  portalRings: THREE.Mesh[];
+  rotatingCrystals: THREE.Mesh[];
+  portalLights: PortalLightEntry[];
+  chests: InteractiveChest[];
+  enemies: SkeletonEnemy[];
 }
 
 export class DungeonMap {
@@ -551,18 +587,36 @@ export class DungeonMap {
   public readonly spawnPosition = new THREE.Vector3(0, 0, 0);
   public readonly spawnYaw: number;
 
+  private quality: QualitySettings;
   private readonly layout: DungeonLayout;
-  private readonly interactionZones: InteractionZone[] = [];
+  private readonly sectors: DungeonSector[] = [];
+  private readonly roomSectorMap = new Map<number, DungeonSector>();
+  private readonly corridorSectors: DungeonSector[] = [];
+  private readonly enemySectorMap = new Map<number, DungeonSector>();
+  private readonly enemyMidAccum = new Map<number, number>();
+  private readonly activeSectorScratch = new Set<DungeonSector>();
+  private activeSectorSignature = '';
+
+  private readonly activeInteractionZones: InteractionZone[] = [];
+  private readonly activeFireSources: FireSource[] = [];
+  private readonly activeFlames: AnimatedFlame[] = [];
+  private readonly activePortalRings: THREE.Mesh[] = [];
+  private readonly activeCrystals: THREE.Mesh[] = [];
+
+  private hemiLight!: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
-  private readonly portalRings: THREE.Mesh[] = [];
-  private readonly rotatingCrystals: THREE.Mesh[] = [];
-  private readonly flames: AnimatedFlame[] = [];
-  private readonly fireSources: FireSource[] = [];
+  private currentShadowMapSize = 2048;
+  private readonly lastKeyLightFocus = new THREE.Vector3(Infinity, 0, Infinity);
   private readonly torchLightPool: THREE.PointLight[] = [];
+  private readonly torchBestIdx: number[] = [];
+  private readonly torchBestDistSq: number[] = [];
+  private torchUpdateAccum = Infinity;
+  private readonly lastTorchPlayerPos = new THREE.Vector3(Infinity, 0, Infinity);
   private readonly mistLayers: MistLayer[] = [];
 
   private readonly enemyHitIds = new Map<number, Set<number>>();
   private readonly enemyColliderBuffer: CircleCollider[] = [];
+  private readonly lastPlayerPos = new THREE.Vector3();
   private readonly pendingEnemyStrikes: EnemyMeleeStrike[] = [];
   private readonly interactiveChests: InteractiveChest[] = [];
   private readonly lootManager = new LootDropManager();
@@ -573,6 +627,7 @@ export class DungeonMap {
   private readonly sparkMat: THREE.MeshBasicMaterial;
 
   private readonly emberCount = 190;
+  private activeEmberCount = 190;
   private emberPoints!: THREE.Points;
   private emberPositions!: Float32Array;
   private emberSeeds!: Float32Array;
@@ -591,7 +646,9 @@ export class DungeonMap {
     textures: DungeonTextureSet,
     floorNumber = 1,
     seed?: number,
+    quality?: QualitySettings,
   ) {
+    this.quality = quality ?? createQualitySettings('high', false);
     this.floorNumber = floorNumber;
     this.layout = generateDungeonLayout(seed);
     this.seed = this.layout.seed;
@@ -641,6 +698,7 @@ export class DungeonMap {
 
     this.group.add(this.lootManager.group);
     this.computeWorldBounds();
+    this.buildSectors();
     this.keyLight = this.buildLighting();
     this.buildArchitecture(textures);
     this.buildSubterraneanFoundations();
@@ -649,6 +707,12 @@ export class DungeonMap {
     this.buildSkeletonEnemies();
     this.buildSubterraneanLightShafts(textures);
     this.buildEmberParticles();
+    this.applyQuality(this.quality);
+    this.updateActiveSectors(
+      this.spawnPosition,
+      Math.sin(this.spawnYaw),
+      Math.cos(this.spawnYaw),
+    );
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
@@ -689,15 +753,173 @@ export class DungeonMap {
     this.boundsMaxZ = maxZ + CELL_SIZE * 1.5;
   }
 
+  private createSector(
+    id: string,
+    kind: 'room' | 'corridor',
+    roomId: number | null,
+    connectedRoomIds: number[],
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+  ): DungeonSector {
+    const sectorGroup = new THREE.Group();
+    this.group.add(sectorGroup);
+    return {
+      id,
+      index: this.sectors.length,
+      kind,
+      roomId,
+      connectedRoomIds,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      centerX: (minX + maxX) * 0.5,
+      centerZ: (minZ + maxZ) * 0.5,
+      group: sectorGroup,
+      active: true,
+      boxColliders: [],
+      circleColliders: [],
+      interactionZones: [],
+      fireSources: [],
+      flames: [],
+      portalRings: [],
+      rotatingCrystals: [],
+      portalLights: [],
+      chests: [],
+      enemies: [],
+    };
+  }
+
+  private buildSectors(): void {
+    for (const room of this.layout.rooms) {
+      const minX = gridToWorldX(room.gx, this.layout.originGx);
+      const maxX = gridToWorldX(room.gx + room.w, this.layout.originGx);
+      const minZ = gridToWorldZ(room.gz, this.layout.originGz);
+      const maxZ = gridToWorldZ(room.gz + room.h, this.layout.originGz);
+      const sector = this.createSector(
+        `room-${room.id}`,
+        'room',
+        room.id,
+        [...room.connections],
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      );
+      this.sectors.push(sector);
+      this.roomSectorMap.set(room.id, sector);
+    }
+
+    for (let i = 0; i < this.layout.corridors.length; i++) {
+      const cor = this.layout.corridors[i];
+      const minX = gridToWorldX(cor.gx, this.layout.originGx);
+      const maxX = gridToWorldX(cor.gx + cor.w, this.layout.originGx);
+      const minZ = gridToWorldZ(cor.gz, this.layout.originGz);
+      const maxZ = gridToWorldZ(cor.gz + cor.h, this.layout.originGz);
+      const sector = this.createSector(
+        `cor-${i}`,
+        'corridor',
+        null,
+        [cor.fromRoomId, cor.toRoomId],
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      );
+      this.sectors.push(sector);
+      this.corridorSectors.push(sector);
+    }
+  }
+
+  private sectorContainsPoint(
+    sector: DungeonSector,
+    wx: number,
+    wz: number,
+    pad = 0,
+  ): boolean {
+    return (
+      wx >= sector.minX - pad &&
+      wx <= sector.maxX + pad &&
+      wz >= sector.minZ - pad &&
+      wz <= sector.maxZ + pad
+    );
+  }
+
+  private sectorDistanceSq(
+    sector: DungeonSector,
+    wx: number,
+    wz: number,
+  ): number {
+    const cx = Math.max(sector.minX, Math.min(wx, sector.maxX));
+    const cz = Math.max(sector.minZ, Math.min(wz, sector.maxZ));
+    const dx = wx - cx;
+    const dz = wz - cz;
+    return dx * dx + dz * dz;
+  }
+
+  private findSectorForPoint(wx: number, wz: number): DungeonSector {
+    for (let i = 0; i < this.sectors.length; i++) {
+      const s = this.sectors[i];
+      if (s.kind === 'room' && this.sectorContainsPoint(s, wx, wz, 0.35)) {
+        return s;
+      }
+    }
+    for (let i = 0; i < this.corridorSectors.length; i++) {
+      const s = this.corridorSectors[i];
+      if (this.sectorContainsPoint(s, wx, wz, 0.35)) {
+        return s;
+      }
+    }
+    let best = this.sectors[0];
+    let bestDistSq = Infinity;
+    for (let i = 0; i < this.sectors.length; i++) {
+      const s = this.sectors[i];
+      const dSq = this.sectorDistanceSq(s, wx, wz);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  private findSectorForRect(rect: MergedWallRect): DungeonSector {
+    const cx = (rect.minX + rect.maxX) * 0.5;
+    const cz = (rect.minZ + rect.maxZ) * 0.5;
+    let best = this.sectors[0];
+    let bestScore = Infinity;
+
+    for (let i = 0; i < this.sectors.length; i++) {
+      const s = this.sectors[i];
+      const dx = Math.max(s.minX - rect.maxX, rect.minX - s.maxX, 0);
+      const dz = Math.max(s.minZ - rect.maxZ, rect.minZ - s.maxZ, 0);
+      const rectDistSq = dx * dx + dz * dz;
+      const centerDistSq = this.sectorDistanceSq(s, cx, cz);
+      const roomBias = s.kind === 'room' ? -0.05 : 0;
+      const score = rectDistSq * 100 + centerDistSq + roomBias;
+      if (score < bestScore) {
+        bestScore = score;
+        best = s;
+      }
+    }
+    return best;
+  }
+
   private buildLighting(): THREE.DirectionalLight {
     // Iluminação clara e legível mantendo a paleta fria x âmbar subterrânea
-    const hemi = new THREE.HemisphereLight('#9ec0ff', '#4b3d63', 1.38);
-    this.group.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight('#9ec0ff', '#4b3d63', 1.38);
+    this.group.add(this.hemiLight);
 
     const keyLight = new THREE.DirectionalLight('#cfe2ff', 1.95);
     keyLight.position.set(18, 24, -14);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.castShadow = this.quality.shadowsEnabled;
+    this.currentShadowMapSize = this.quality.shadowMapSize;
+    keyLight.shadow.mapSize.set(
+      this.quality.shadowMapSize,
+      this.quality.shadowMapSize,
+    );
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 85;
     const d = 32;
@@ -713,9 +935,11 @@ export class DungeonMap {
     rimLight.position.set(-18, -8, 18);
     this.group.add(rimLight);
 
-    // Pool dinâmico de 6 PointLights quentes seguindo as tochas/braseiros mais próximos
+    // Pool fixo de 6 PointLights quentes sem sombras nem alocações por frame
     for (let i = 0; i < 6; i++) {
       const torchLight = new THREE.PointLight('#ffac5c', 0, 19.5, 1.4);
+      torchLight.castShadow = false;
+      torchLight.visible = false;
       torchLight.position.set(0, -50, 0);
       this.group.add(torchLight);
       this.torchLightPool.push(torchLight);
@@ -773,11 +997,12 @@ export class DungeonMap {
         }),
       );
 
+      const roomSector = this.roomSectorMap.get(room.id)!;
       const floorMesh = new THREE.Mesh(floorGeo, roomMat);
       floorMesh.rotation.x = -Math.PI / 2;
       floorMesh.position.set(room.centerX, 0, room.centerZ);
       floorMesh.receiveShadow = true;
-      this.group.add(floorMesh);
+      roomSector.group.add(floorMesh);
 
       const trimGeo = this.trackGeo(
         new THREE.RingGeometry(
@@ -803,10 +1028,12 @@ export class DungeonMap {
       ringDecal.rotation.x = -Math.PI / 2;
       ringDecal.rotation.z = Math.PI / 4;
       ringDecal.position.set(room.centerX, 0.012, room.centerZ);
-      this.group.add(ringDecal);
+      roomSector.group.add(ringDecal);
     }
 
-    for (const cor of this.layout.corridors) {
+    for (let i = 0; i < this.layout.corridors.length; i++) {
+      const cor = this.layout.corridors[i];
+      const corSector = this.corridorSectors[i];
       const worldW = cor.w * CELL_SIZE;
       const worldH = cor.h * CELL_SIZE;
       const corGeo = this.trackGeo(new THREE.PlaneGeometry(worldW, worldH));
@@ -828,10 +1055,11 @@ export class DungeonMap {
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.set(cx, 0, cz);
       mesh.receiveShadow = true;
-      this.group.add(mesh);
+      corSector.group.add(mesh);
     }
 
     for (const wRect of this.layout.walls) {
+      const sector = this.findSectorForRect(wRect);
       const width = wRect.maxX - wRect.minX;
       const depth = wRect.maxZ - wRect.minZ;
       const height = wRect.lowCutaway ? 1.08 : 3.6;
@@ -846,7 +1074,7 @@ export class DungeonMap {
       wallMesh.position.set(cx, height * 0.5, cz);
       wallMesh.castShadow = !wRect.lowCutaway;
       wallMesh.receiveShadow = true;
-      this.group.add(wallMesh);
+      sector.group.add(wallMesh);
 
       if (wRect.lowCutaway) {
         const capGeo = this.trackGeo(
@@ -854,17 +1082,17 @@ export class DungeonMap {
         );
         const cap = new THREE.Mesh(capGeo, darkGoldMat);
         cap.position.set(cx, height + 0.04, cz);
-        this.group.add(cap);
+        sector.group.add(cap);
       } else {
         const topRimGeo = this.trackGeo(
           new THREE.BoxGeometry(width + 0.08, 0.22, depth + 0.08),
         );
         const topRim = new THREE.Mesh(topRimGeo, lowWallTrimMat);
         topRim.position.set(cx, height - 0.06, cz);
-        this.group.add(topRim);
+        sector.group.add(topRim);
       }
 
-      this.boxColliders.push({
+      sector.boxColliders.push({
         minX: wRect.minX,
         maxX: wRect.maxX,
         minZ: wRect.minZ,
@@ -890,14 +1118,20 @@ export class DungeonMap {
       }),
     );
 
-    const addFoundationSlab = (cx: number, cz: number, w: number, h: number) => {
+    const addFoundationSlab = (
+      sector: DungeonSector,
+      cx: number,
+      cz: number,
+      w: number,
+      h: number,
+    ) => {
       const ledgeGeo = this.trackGeo(
         new THREE.BoxGeometry(w + 0.72, 0.44, h + 0.72),
       );
       const ledge = new THREE.Mesh(ledgeGeo, ledgeMat);
       ledge.position.set(cx, -0.24, cz);
       ledge.receiveShadow = true;
-      this.group.add(ledge);
+      sector.group.add(ledge);
 
       const pillarGeo = this.trackGeo(
         new THREE.BoxGeometry(w + 0.42, foundationDepth, h + 0.42),
@@ -905,11 +1139,12 @@ export class DungeonMap {
       const slab = new THREE.Mesh(pillarGeo, baseMat);
       slab.position.set(cx, -foundationDepth * 0.5 - 0.04, cz);
       slab.receiveShadow = true;
-      this.group.add(slab);
+      sector.group.add(slab);
     };
 
     for (const room of this.layout.rooms) {
       addFoundationSlab(
+        this.roomSectorMap.get(room.id)!,
         room.centerX,
         room.centerZ,
         room.w * CELL_SIZE,
@@ -917,10 +1152,17 @@ export class DungeonMap {
       );
     }
 
-    for (const cor of this.layout.corridors) {
+    for (let i = 0; i < this.layout.corridors.length; i++) {
+      const cor = this.layout.corridors[i];
       const cx = gridToWorldX(cor.gx + cor.w * 0.5, this.layout.originGx);
       const cz = gridToWorldZ(cor.gz + cor.h * 0.5, this.layout.originGz);
-      addFoundationSlab(cx, cz, cor.w * CELL_SIZE, cor.h * CELL_SIZE);
+      addFoundationSlab(
+        this.corridorSectors[i],
+        cx,
+        cz,
+        cor.w * CELL_SIZE,
+        cor.h * CELL_SIZE,
+      );
     }
   }
 
@@ -1206,15 +1448,16 @@ export class DungeonMap {
 
     for (let i = 0; i < this.layout.rooms.length; i++) {
       const room = this.layout.rooms[i];
+      const sector = this.roomSectorMap.get(room.id)!;
       const halfW = room.w * CELL_SIZE * 0.5;
       const halfH = room.h * CELL_SIZE * 0.5;
 
       if (room.kind === 'entrance') {
-        this.buildEntranceRoom(room, stoneDarkMat, goldMat);
+        this.buildEntranceRoom(room, sector, stoneDarkMat, goldMat);
       } else if (room.kind === 'sanctum') {
-        this.buildSanctumRoom(room, stoneDarkMat, goldMat);
+        this.buildSanctumRoom(room, sector, stoneDarkMat, goldMat);
       } else if (room.kind === 'treasure') {
-        this.buildTreasurePedestal(room, stoneDarkMat, goldMat);
+        this.buildTreasurePedestal(room, sector, stoneDarkMat, goldMat);
       } else if (
         room.kind === 'chamber' &&
         bonusChestBudget > 0 &&
@@ -1225,7 +1468,7 @@ export class DungeonMap {
         const chestX = room.centerX + (rng() < 0.5 ? -2.2 : 2.2);
         const chestZ = room.centerZ + (rng() < 0.5 ? -2.2 : 2.2);
         if (!this.isNearRoomCorridor(room.id, chestX, chestZ, 2.8)) {
-          this.circleColliders.push({ x: chestX, z: chestZ, radius: 0.65 });
+          sector.circleColliders.push({ x: chestX, z: chestZ, radius: 0.65 });
           this.createInteractiveChest(
             chestX,
             chestZ,
@@ -1233,6 +1476,7 @@ export class DungeonMap {
             rng() * Math.PI * 2,
             false,
             goldMat,
+            sector,
           );
           bonusChestBudget--;
         }
@@ -1250,7 +1494,7 @@ export class DungeonMap {
         ];
         for (const [cx, cz] of corners) {
           if (!this.isNearRoomCorridor(room.id, cx, cz, 3.6)) {
-            this.addDecoratedPillar(cx, cz, stoneDarkMat, goldMat);
+            this.addDecoratedPillar(cx, cz, stoneDarkMat, goldMat, sector);
           }
         }
       }
@@ -1261,6 +1505,7 @@ export class DungeonMap {
         room.centerZ - halfH + 1.8,
         steelMat,
         i * 1.37,
+        sector,
       );
       if (room.w >= 8 && room.kind !== 'entrance') {
         this.addBrazier(
@@ -1268,11 +1513,12 @@ export class DungeonMap {
           room.centerZ + halfH - 1.8,
           steelMat,
           i * 1.37 + 2.1,
+          sector,
         );
       }
 
       if (room.kind === 'chamber' || room.kind === 'entrance') {
-        this.populateRoomCorners(room, rng);
+        this.populateRoomCorners(room, sector, rng);
       }
     }
   }
@@ -1336,7 +1582,8 @@ export class DungeonMap {
       placed.push({ x: spot.x, z: spot.z });
 
       if (placed.length % 2 === 1) {
-        dungeonAssetLibrary.spawnProp('torch_mounted', this.group, {
+        const sector = this.findSectorForPoint(spot.x, spot.z);
+        dungeonAssetLibrary.spawnProp('torch_mounted', sector.group, {
           x: spot.x,
           y: 1.78,
           z: spot.z,
@@ -1349,11 +1596,11 @@ export class DungeonMap {
 
         const fwdX = Math.sin(spot.rotY) * 0.24;
         const fwdZ = Math.cos(spot.rotY) * 0.24;
-        const flame = this.createFlameMesh(0.13, 0.34, i * 0.9);
+        const flame = this.createFlameMesh(0.13, 0.34, i * 0.9, sector);
         flame.position.set(spot.x + fwdX, 2.58, spot.z + fwdZ);
-        this.group.add(flame);
+        sector.group.add(flame);
 
-        this.fireSources.push({
+        sector.fireSources.push({
           x: spot.x + fwdX,
           y: 2.58,
           z: spot.z + fwdZ,
@@ -1361,7 +1608,8 @@ export class DungeonMap {
           baseIntensity: 3.1,
         });
       } else {
-        dungeonAssetLibrary.spawnProp('banner_royal', this.group, {
+        const sector = this.findSectorForPoint(spot.x, spot.z);
+        dungeonAssetLibrary.spawnProp('banner_royal', sector.group, {
           x: spot.x,
           y: 0.95 + rng() * 0.15,
           z: spot.z,
@@ -1375,7 +1623,11 @@ export class DungeonMap {
     }
   }
 
-  private populateRoomCorners(room: DungeonRoom, rng: () => number): void {
+  private populateRoomCorners(
+    room: DungeonRoom,
+    sector: DungeonSector,
+    rng: () => number,
+  ): void {
     const halfW = room.w * CELL_SIZE * 0.5;
     const halfH = room.h * CELL_SIZE * 0.5;
     const cornerCandidates: Array<[number, number, number]> = [
@@ -1398,17 +1650,17 @@ export class DungeonMap {
       if (this.isNearRoomCorridor(room.id, px, pz, 4.6)) continue;
 
       let overlapsFeature = false;
-      for (const z of this.interactionZones) {
+      for (const z of sector.interactionZones) {
         if (Math.hypot(px - z.x, pz - z.z) < 2.4) overlapsFeature = true;
       }
-      for (const c of this.circleColliders) {
+      for (const c of sector.circleColliders) {
         if (Math.hypot(px - c.x, pz - c.z) < 1.8) overlapsFeature = true;
       }
       if (overlapsFeature) continue;
 
       const chosen = keys[Math.floor(rng() * keys.length)];
       const isRubble = chosen === 'rubble_large';
-      dungeonAssetLibrary.spawnProp(chosen, this.group, {
+      dungeonAssetLibrary.spawnProp(chosen, sector.group, {
         x: px,
         y: 0,
         z: pz,
@@ -1420,7 +1672,7 @@ export class DungeonMap {
       });
 
       if (!isRubble) {
-        this.circleColliders.push({ x: px, z: pz, radius: 0.55 });
+        sector.circleColliders.push({ x: px, z: pz, radius: 0.55 });
       }
       count++;
     }
@@ -1428,6 +1680,7 @@ export class DungeonMap {
 
   private buildEntranceRoom(
     room: DungeonRoom,
+    sector: DungeonSector,
     stoneMat: THREE.Material,
     goldMat: THREE.Material,
   ): void {
@@ -1445,7 +1698,7 @@ export class DungeonMap {
     );
     arrivalRing.rotation.x = -Math.PI / 2;
     arrivalRing.position.set(room.centerX, 0.02, room.centerZ);
-    this.group.add(arrivalRing);
+    sector.group.add(arrivalRing);
 
     const nextRoom =
       this.layout.rooms[room.connections[0]] ?? this.layout.rooms[1] ?? room;
@@ -1465,17 +1718,18 @@ export class DungeonMap {
       stoneMat,
       goldMat,
       true,
+      sector,
     );
     portal.position.set(px, 0, pz);
     portal.rotation.y = facingYaw;
-    this.group.add(portal);
+    sector.group.add(portal);
 
     const perpX = Math.cos(facingYaw) * 1.75;
     const perpZ = -Math.sin(facingYaw) * 1.75;
     for (const side of [-1, 1]) {
       const cx = px + perpX * side;
       const cz = pz + perpZ * side;
-      dungeonAssetLibrary.spawnProp('candelabrum_tall', this.group, {
+      dungeonAssetLibrary.spawnProp('candelabrum_tall', sector.group, {
         x: cx,
         y: 0,
         z: cz,
@@ -1485,7 +1739,7 @@ export class DungeonMap {
         receiveShadow: true,
         isDisposed: () => this.disposed,
       });
-      this.fireSources.push({
+      sector.fireSources.push({
         x: cx,
         y: 1.95,
         z: cz,
@@ -1494,7 +1748,7 @@ export class DungeonMap {
       });
     }
 
-    this.interactionZones.push({
+    sector.interactionZones.push({
       x: px,
       z: pz,
       radiusSq: 2.4 * 2.4,
@@ -1506,6 +1760,7 @@ export class DungeonMap {
 
   private buildSanctumRoom(
     room: DungeonRoom,
+    sector: DungeonSector,
     stoneMat: THREE.Material,
     goldMat: THREE.Material,
   ): void {
@@ -1537,12 +1792,13 @@ export class DungeonMap {
       stoneMat,
       goldMat,
       true,
+      sector,
     );
     rift.position.set(riftX, 0, riftZ);
     rift.rotation.y = Math.atan2(parent.centerX - riftX, parent.centerZ - riftZ);
-    this.group.add(rift);
+    sector.group.add(rift);
 
-    dungeonAssetLibrary.spawnProp('candle_triple', this.group, {
+    dungeonAssetLibrary.spawnProp('candle_triple', sector.group, {
       x: riftX + (sepAlongX ? -1.45 : 0),
       y: 0,
       z: riftZ + (sepAlongX ? 0 : -1.45),
@@ -1553,7 +1809,7 @@ export class DungeonMap {
       isDisposed: () => this.disposed,
     });
 
-    this.interactionZones.push({
+    sector.interactionZones.push({
       x: riftX,
       z: riftZ,
       radiusSq: 2.3 * 2.3,
@@ -1595,12 +1851,12 @@ export class DungeonMap {
     );
     crystal.position.y = 1.65;
     sealGroup.add(crystal);
-    this.rotatingCrystals.push(crystal);
+    sector.rotatingCrystals.push(crystal);
 
-    this.group.add(sealGroup);
-    this.circleColliders.push({ x: sealX, z: sealZ, radius: 0.65 });
+    sector.group.add(sealGroup);
+    sector.circleColliders.push({ x: sealX, z: sealZ, radius: 0.65 });
 
-    this.interactionZones.push({
+    sector.interactionZones.push({
       x: sealX,
       z: sealZ,
       radiusSq: 2.3 * 2.3,
@@ -1612,6 +1868,7 @@ export class DungeonMap {
 
   private buildTreasurePedestal(
     room: DungeonRoom,
+    sector: DungeonSector,
     stoneMat: THREE.Material,
     goldMat: THREE.Material,
   ): void {
@@ -1634,8 +1891,8 @@ export class DungeonMap {
     trim.position.y = 0.24;
     pedGroup.add(trim);
 
-    this.group.add(pedGroup);
-    this.circleColliders.push({ x: room.centerX, z: room.centerZ, radius: 0.85 });
+    sector.group.add(pedGroup);
+    sector.circleColliders.push({ x: room.centerX, z: room.centerZ, radius: 0.85 });
 
     this.createInteractiveChest(
       room.centerX,
@@ -1644,6 +1901,7 @@ export class DungeonMap {
       Math.PI * 0.25,
       true,
       goldMat,
+      sector,
     );
 
     dungeonAssetLibrary.spawnProp('coin_stack', pedGroup, {
@@ -1668,7 +1926,7 @@ export class DungeonMap {
       isDisposed: () => this.disposed,
     });
 
-    this.fireSources.push({
+    sector.fireSources.push({
       x: room.centerX + 0.82,
       y: 0.85,
       z: room.centerZ - 0.52,
@@ -1684,18 +1942,19 @@ export class DungeonMap {
     rotY: number,
     onPedestal: boolean,
     goldMat: THREE.Material,
+    sector: DungeonSector,
   ): void {
     const chestId = this.nextChestId++;
     const closedAnchor = new THREE.Group();
     closedAnchor.position.set(x, baseY, z);
     closedAnchor.rotation.y = rotY;
-    this.group.add(closedAnchor);
+    sector.group.add(closedAnchor);
 
     const openAnchor = new THREE.Group();
     openAnchor.position.set(x, baseY, z);
     openAnchor.rotation.y = rotY;
     openAnchor.visible = false;
-    this.group.add(openAnchor);
+    sector.group.add(openAnchor);
 
     const makeFallback = (opened: boolean) => {
       const fb = new THREE.Mesh(
@@ -1741,18 +2000,21 @@ export class DungeonMap {
       action: 'open-chest',
       targetId: chestId,
     };
-    this.interactionZones.push(zone);
+    sector.interactionZones.push(zone);
 
-    this.interactiveChests.push({
+    const chest: InteractiveChest = {
       id: chestId,
       x,
       z,
       onPedestal,
       opened: false,
+      sector,
       zone,
       closedAnchor,
       openAnchor,
-    });
+    };
+    sector.chests.push(chest);
+    this.interactiveChests.push(chest);
   }
 
   private buildSkeletonEnemies(): void {
@@ -1760,6 +2022,7 @@ export class DungeonMap {
     let nextEnemyId = 1;
 
     const addEnemy = (
+      sector: DungeonSector,
       archetype: SkeletonArchetype,
       x: number,
       z: number,
@@ -1767,11 +2030,14 @@ export class DungeonMap {
     ) => {
       const enemy = new SkeletonEnemy(nextEnemyId++, archetype, x, z, yaw);
       this.enemies.push(enemy);
+      sector.enemies.push(enemy);
+      this.enemySectorMap.set(enemy.id, sector);
       this.group.add(enemy.group);
     };
 
     for (const room of this.layout.rooms) {
       if (room.kind === 'entrance') continue;
+      const sector = this.roomSectorMap.get(room.id)!;
 
       if (room.kind === 'sanctum') {
         const parent = this.layout.rooms[room.connections[0] ?? 0] ?? this.layout.rooms[0];
@@ -1779,12 +2045,12 @@ export class DungeonMap {
           parent.centerX - room.centerX,
           parent.centerZ - room.centerZ,
         );
-        addEnemy('champion', room.centerX - Math.sin(faceYaw) * 0.8, room.centerZ - Math.cos(faceYaw) * 0.8, faceYaw);
+        addEnemy(sector, 'champion', room.centerX - Math.sin(faceYaw) * 0.8, room.centerZ - Math.cos(faceYaw) * 0.8, faceYaw);
 
         const perpX = Math.cos(faceYaw) * 3.4;
         const perpZ = -Math.sin(faceYaw) * 3.4;
-        addEnemy('warrior', room.centerX + perpX, room.centerZ + perpZ, faceYaw);
-        addEnemy('rogue', room.centerX - perpX, room.centerZ - perpZ, faceYaw);
+        addEnemy(sector, 'warrior', room.centerX + perpX, room.centerZ + perpZ, faceYaw);
+        addEnemy(sector, 'rogue', room.centerX - perpX, room.centerZ - perpZ, faceYaw);
         continue;
       }
 
@@ -1797,7 +2063,7 @@ export class DungeonMap {
           const dist = 3.8 + rng() * 0.9;
           const ex = room.centerX + Math.cos(ang) * dist;
           const ez = room.centerZ + Math.sin(ang) * dist;
-          addEnemy(archetypes[i % archetypes.length], ex, ez, ang + Math.PI);
+          addEnemy(sector, archetypes[i % archetypes.length], ex, ez, ang + Math.PI);
         }
         continue;
       }
@@ -1812,7 +2078,7 @@ export class DungeonMap {
         const ex = room.centerX + Math.cos(ang) * dist;
         const ez = room.centerZ + Math.sin(ang) * dist;
         const chosen = pool[Math.floor(rng() * pool.length)];
-        addEnemy(chosen, ex, ez, rng() * Math.PI * 2);
+        addEnemy(sector, chosen, ex, ez, rng() * Math.PI * 2);
       }
     }
   }
@@ -1823,6 +2089,7 @@ export class DungeonMap {
     stoneMat: THREE.Material,
     goldMat: THREE.Material,
     withLight: boolean,
+    sector: DungeonSector,
   ): THREE.Group {
     const g = new THREE.Group();
 
@@ -1871,7 +2138,7 @@ export class DungeonMap {
     );
     vortexRing.position.set(0, 1.58, 0);
     g.add(vortexRing);
-    this.portalRings.push(vortexRing);
+    sector.portalRings.push(vortexRing);
 
     const core = new THREE.Mesh(
       this.trackGeo(new THREE.CircleGeometry(0.66, 24)),
@@ -1888,9 +2155,12 @@ export class DungeonMap {
     g.add(core);
 
     if (withLight) {
-      const light = new THREE.PointLight(lightColor, 3.4, 14.0, 1.45);
+      const baseIntensity = 3.4;
+      const light = new THREE.PointLight(lightColor, baseIntensity, 14.0, 1.45);
+      light.castShadow = false;
       light.position.set(0, 1.9, 0.8);
       g.add(light);
+      sector.portalLights.push({ light, baseIntensity });
     }
 
     return g;
@@ -1901,8 +2171,9 @@ export class DungeonMap {
     z: number,
     stoneMat: THREE.Material,
     goldMat: THREE.Material,
+    sector: DungeonSector,
   ): void {
-    dungeonAssetLibrary.spawnProp('pillar_decorated', this.group, {
+    dungeonAssetLibrary.spawnProp('pillar_decorated', sector.group, {
       x,
       y: 0,
       z,
@@ -1929,10 +2200,15 @@ export class DungeonMap {
         return g;
       },
     });
-    this.circleColliders.push({ x, z, radius: 0.56 });
+    sector.circleColliders.push({ x, z, radius: 0.56 });
   }
 
-  private createFlameMesh(radius: number, height: number, phase: number): THREE.Mesh {
+  private createFlameMesh(
+    radius: number,
+    height: number,
+    phase: number,
+    sector: DungeonSector,
+  ): THREE.Mesh {
     const flame = new THREE.Mesh(
       this.trackGeo(new THREE.ConeGeometry(radius, height, 6)),
       this.trackMat(
@@ -1943,7 +2219,7 @@ export class DungeonMap {
         }),
       ),
     );
-    this.flames.push({
+    sector.flames.push({
       mesh: flame,
       baseScaleY: 1,
       phase,
@@ -1956,6 +2232,7 @@ export class DungeonMap {
     z: number,
     metalMat: THREE.Material,
     phase: number,
+    sector: DungeonSector,
   ): void {
     const bGroup = new THREE.Group();
     bGroup.position.set(x, 0, z);
@@ -1968,11 +2245,11 @@ export class DungeonMap {
     bowl.castShadow = true;
     bGroup.add(bowl);
 
-    const flame = this.createFlameMesh(0.24, 0.64, phase);
+    const flame = this.createFlameMesh(0.24, 0.64, phase, sector);
     flame.position.y = 0.85;
     bGroup.add(flame);
 
-    this.fireSources.push({
+    sector.fireSources.push({
       x,
       y: 1.35,
       z,
@@ -1980,8 +2257,8 @@ export class DungeonMap {
       baseIntensity: 3.6,
     });
 
-    this.group.add(bGroup);
-    this.circleColliders.push({ x, z, radius: 0.38 });
+    sector.group.add(bGroup);
+    sector.circleColliders.push({ x, z, radius: 0.38 });
   }
 
   private buildSubterraneanLightShafts(textures: DungeonTextureSet): void {
@@ -2015,6 +2292,7 @@ export class DungeonMap {
     );
 
     for (const room of shaftTargets) {
+      const sector = this.roomSectorMap.get(room.id)!;
       const originX = room.centerX - shaftDir.x * 9.5;
       const originY = -shaftDir.y * 9.5;
       const originZ = room.centerZ - shaftDir.z * 9.5;
@@ -2038,7 +2316,7 @@ export class DungeonMap {
       p2.rotation.y = Math.PI * 0.5;
       beamGroup.add(p2);
 
-      this.group.add(beamGroup);
+      sector.group.add(beamGroup);
 
       const floorPatch = new THREE.Mesh(
         this.trackGeo(new THREE.CircleGeometry(2.6, 20)),
@@ -2046,7 +2324,7 @@ export class DungeonMap {
       );
       floorPatch.rotation.x = -Math.PI / 2;
       floorPatch.position.set(room.centerX, 0.014, room.centerZ);
-      this.group.add(floorPatch);
+      sector.group.add(floorPatch);
     }
   }
 
@@ -2087,9 +2365,11 @@ export class DungeonMap {
 
   public getAliveEnemyColliders(): readonly CircleCollider[] {
     this.enemyColliderBuffer.length = 0;
+    const fullRadiusSq = this.quality.enemyFullRadius * this.quality.enemyFullRadius;
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      if (e.isAlive()) {
+      if (!e.group.visible || !e.isAlive()) continue;
+      if (this.distanceToPlayerSq(e) <= fullRadiusSq) {
         this.enemyColliderBuffer.push({
           x: e.group.position.x,
           z: e.group.position.z,
@@ -2103,11 +2383,13 @@ export class DungeonMap {
   public applyPlayerHitboxes(hitboxes: readonly PlayerAttackHitbox[]): void {
     if (hitboxes.length === 0) return;
 
+    const hitRadiusSq = this.quality.enemyMidRadius * this.quality.enemyMidRadius;
     for (let h = 0; h < hitboxes.length; h++) {
       const hb = hitboxes[h];
       for (let i = 0; i < this.enemies.length; i++) {
         const enemy = this.enemies[i];
-        if (!enemy.isAlive()) continue;
+        if (!enemy.group.visible || !enemy.isAlive()) continue;
+        if (this.distanceToPlayerSq(enemy) > hitRadiusSq) continue;
 
         let seenIds = this.enemyHitIds.get(enemy.id);
         if (seenIds?.has(hb.id)) continue;
@@ -2160,7 +2442,186 @@ export class DungeonMap {
   public getNearbyInteractionPrompt(
     pos: THREE.Vector3,
   ): InteractionPrompt | null {
-    return findNearbyInteraction(this.interactionZones, pos);
+    return findNearbyInteraction(this.activeInteractionZones, pos);
+  }
+
+  public getSectorMetrics(): { total: number; active: number } {
+    let active = 0;
+    for (let i = 0; i < this.sectors.length; i++) {
+      if (this.sectors[i].active) active += 1;
+    }
+    return { total: this.sectors.length, active };
+  }
+
+  public applyQuality(settings: QualitySettings): void {
+    this.quality = settings;
+    this.keyLight.castShadow = settings.shadowsEnabled;
+
+    if (this.currentShadowMapSize !== settings.shadowMapSize) {
+      this.currentShadowMapSize = settings.shadowMapSize;
+      this.keyLight.shadow.mapSize.set(
+        settings.shadowMapSize,
+        settings.shadowMapSize,
+      );
+      if (this.keyLight.shadow.map) {
+        this.keyLight.shadow.map.dispose();
+        this.keyLight.shadow.map = null;
+      }
+    }
+
+    // Compensa remoção/redução de sombras no celular mantendo legibilidade clara
+    this.hemiLight.intensity = settings.shadowsEnabled
+      ? settings.isMobile
+        ? 1.48
+        : 1.38
+      : 1.66;
+
+    for (let i = settings.torchLightCount; i < this.torchLightPool.length; i++) {
+      const light = this.torchLightPool[i];
+      light.intensity = 0;
+      light.visible = false;
+    }
+    this.torchUpdateAccum = Infinity;
+
+    const portalScale = settings.tier === 'low' && settings.isMobile ? 0.65 : 1;
+    for (let i = 0; i < this.sectors.length; i++) {
+      const s = this.sectors[i];
+      for (let j = 0; j < s.portalLights.length; j++) {
+        const entry = s.portalLights[j];
+        entry.light.intensity = s.active ? entry.baseIntensity * portalScale : 0;
+        entry.light.visible = s.active && entry.light.intensity > 0;
+      }
+    }
+
+    this.activeEmberCount = Math.max(
+      24,
+      Math.round(this.emberCount * settings.emberRatio),
+    );
+    this.emberPoints.geometry.setDrawRange(0, this.activeEmberCount);
+  }
+
+  private updateActiveSectors(
+    playerPos: THREE.Vector3,
+    forwardX: number,
+    forwardZ: number,
+  ): void {
+    this.activeSectorScratch.clear();
+
+    let currentSector: DungeonSector | null = null;
+    for (let i = 0; i < this.sectors.length; i++) {
+      const s = this.sectors[i];
+      if (this.sectorContainsPoint(s, playerPos.x, playerPos.z, 1.2)) {
+        if (!currentSector || s.kind === 'room') {
+          currentSector = s;
+        }
+      }
+    }
+    if (!currentSector) {
+      currentSector = this.findSectorForPoint(playerPos.x, playerPos.z);
+    }
+
+    this.activeSectorScratch.add(currentSector);
+
+    if (currentSector.kind === 'room' && currentSector.roomId !== null) {
+      const curRoomId = currentSector.roomId;
+      for (const corSector of this.corridorSectors) {
+        if (corSector.connectedRoomIds.includes(curRoomId)) {
+          this.activeSectorScratch.add(corSector);
+        }
+      }
+      for (const neighborRoomId of currentSector.connectedRoomIds) {
+        const neighbor = this.roomSectorMap.get(neighborRoomId);
+        if (neighbor) {
+          this.activeSectorScratch.add(neighbor);
+        }
+      }
+    } else {
+      for (const roomId of currentSector.connectedRoomIds) {
+        const neighbor = this.roomSectorMap.get(roomId);
+        if (neighbor) {
+          this.activeSectorScratch.add(neighbor);
+        }
+        for (const corSector of this.corridorSectors) {
+          if (corSector.connectedRoomIds.includes(roomId)) {
+            this.activeSectorScratch.add(corSector);
+          }
+        }
+      }
+    }
+
+    // Margem à frente da direção do jogador para evitar pop-in ao avançar
+    const margin = this.quality.sectorForwardMargin;
+    const aheadX = playerPos.x + forwardX * margin;
+    const aheadZ = playerPos.z + forwardZ * margin;
+    const nearMarginSq = (margin * 0.85) * (margin * 0.85);
+
+    for (let i = 0; i < this.sectors.length; i++) {
+      const s = this.sectors[i];
+      if (this.activeSectorScratch.has(s)) continue;
+      if (
+        this.sectorContainsPoint(s, aheadX, aheadZ, 7.5) ||
+        this.sectorDistanceSq(s, playerPos.x, playerPos.z) <= nearMarginSq
+      ) {
+        this.activeSectorScratch.add(s);
+      }
+    }
+
+    let signature = '';
+    for (let i = 0; i < this.sectors.length; i++) {
+      signature += this.activeSectorScratch.has(this.sectors[i]) ? '1' : '0';
+    }
+    if (signature === this.activeSectorSignature) return;
+    this.activeSectorSignature = signature;
+
+    this.boxColliders.length = 0;
+    this.circleColliders.length = 0;
+    this.activeInteractionZones.length = 0;
+    this.activeFireSources.length = 0;
+    this.activeFlames.length = 0;
+    this.activePortalRings.length = 0;
+    this.activeCrystals.length = 0;
+
+    const portalScale =
+      this.quality.tier === 'low' && this.quality.isMobile ? 0.65 : 1;
+
+    for (let i = 0; i < this.sectors.length; i++) {
+      const s = this.sectors[i];
+      const isActive = this.activeSectorScratch.has(s);
+      s.active = isActive;
+      s.group.visible = isActive;
+
+      for (let j = 0; j < s.portalLights.length; j++) {
+        const entry = s.portalLights[j];
+        entry.light.intensity = isActive ? entry.baseIntensity * portalScale : 0;
+        entry.light.visible = isActive && entry.light.intensity > 0;
+      }
+
+      if (!isActive) continue;
+
+      for (let j = 0; j < s.boxColliders.length; j++) {
+        this.boxColliders.push(s.boxColliders[j]);
+      }
+      for (let j = 0; j < s.circleColliders.length; j++) {
+        this.circleColliders.push(s.circleColliders[j]);
+      }
+      for (let j = 0; j < s.interactionZones.length; j++) {
+        this.activeInteractionZones.push(s.interactionZones[j]);
+      }
+      for (let j = 0; j < s.fireSources.length; j++) {
+        this.activeFireSources.push(s.fireSources[j]);
+      }
+      for (let j = 0; j < s.flames.length; j++) {
+        this.activeFlames.push(s.flames[j]);
+      }
+      for (let j = 0; j < s.portalRings.length; j++) {
+        this.activePortalRings.push(s.portalRings[j]);
+      }
+      for (let j = 0; j < s.rotatingCrystals.length; j++) {
+        this.activeCrystals.push(s.rotatingCrystals[j]);
+      }
+    }
+
+    this.torchUpdateAccum = Infinity;
   }
 
   public openChest(chestId: number): boolean {
@@ -2171,9 +2632,13 @@ export class DungeonMap {
     chest.closedAnchor.visible = false;
     chest.openAnchor.visible = true;
 
-    const zoneIdx = this.interactionZones.indexOf(chest.zone);
-    if (zoneIdx >= 0) {
-      this.interactionZones.splice(zoneIdx, 1);
+    const sectorZoneIdx = chest.sector.interactionZones.indexOf(chest.zone);
+    if (sectorZoneIdx >= 0) {
+      chest.sector.interactionZones.splice(sectorZoneIdx, 1);
+    }
+    const activeZoneIdx = this.activeInteractionZones.indexOf(chest.zone);
+    if (activeZoneIdx >= 0) {
+      this.activeInteractionZones.splice(activeZoneIdx, 1);
     }
 
     this.spawnHitSparks(chest.x, chest.z, 8);
@@ -2213,22 +2678,33 @@ export class DungeonMap {
     elapsed: number,
     playerPos: THREE.Vector3,
     cameraQuat?: THREE.Quaternion,
+    playerYaw?: number,
   ): void {
-    this.keyLight.position.set(playerPos.x + 18, 24, playerPos.z - 14);
-    this.keyLight.target.position.copy(playerPos);
+    this.lastPlayerPos.copy(playerPos);
+    const yaw = playerYaw ?? this.spawnYaw;
+    this.updateActiveSectors(playerPos, Math.sin(yaw), Math.cos(yaw));
 
-    for (let i = 0; i < this.portalRings.length; i++) {
-      this.portalRings[i].rotation.z = elapsed * (i % 2 === 0 ? 0.55 : -0.62);
+    const dxKey = playerPos.x - this.lastKeyLightFocus.x;
+    const dzKey = playerPos.z - this.lastKeyLightFocus.z;
+    if (dxKey * dxKey + dzKey * dzKey > 0.0625) {
+      this.lastKeyLightFocus.copy(playerPos);
+      this.keyLight.position.set(playerPos.x + 18, 24, playerPos.z - 14);
+      this.keyLight.target.position.copy(playerPos);
     }
 
-    for (let i = 0; i < this.rotatingCrystals.length; i++) {
-      const crystal = this.rotatingCrystals[i];
+    for (let i = 0; i < this.activePortalRings.length; i++) {
+      this.activePortalRings[i].rotation.z =
+        elapsed * (i % 2 === 0 ? 0.55 : -0.62);
+    }
+
+    for (let i = 0; i < this.activeCrystals.length; i++) {
+      const crystal = this.activeCrystals[i];
       crystal.rotation.y = elapsed * 1.1;
       crystal.position.y = 1.65 + Math.sin(elapsed * 2.4 + i) * 0.1;
     }
 
-    for (let i = 0; i < this.flames.length; i++) {
-      const f = this.flames[i];
+    for (let i = 0; i < this.activeFlames.length; i++) {
+      const f = this.activeFlames[i];
       const flicker =
         Math.sin(elapsed * 8.5 + f.phase) * 0.14 +
         Math.sin(elapsed * 14.2 + f.phase * 1.7) * 0.07;
@@ -2241,43 +2717,63 @@ export class DungeonMap {
       m.mesh.position.z = m.baseZ + Math.cos(elapsed * 0.18 + i) * 2.5 * m.speedZ;
     }
 
-    const poolSize = this.torchLightPool.length;
-    if (poolSize > 0 && this.fireSources.length > 0) {
-      const bestIdx: number[] = [];
-      const bestDistSq: number[] = [];
+    // Atualiza o pool fixo de tochas somente quando necessário (com throttling no mobile)
+    this.torchUpdateAccum += dt;
+    const dxTorch = playerPos.x - this.lastTorchPlayerPos.x;
+    const dzTorch = playerPos.z - this.lastTorchPlayerPos.z;
+    const torchMovedFar = dxTorch * dxTorch + dzTorch * dzTorch > 2.25;
+    if (
+      torchMovedFar ||
+      this.torchUpdateAccum >= this.quality.torchUpdateInterval
+    ) {
+      this.torchUpdateAccum = 0;
+      this.lastTorchPlayerPos.copy(playerPos);
 
-      for (let i = 0; i < this.fireSources.length; i++) {
-        const fs = this.fireSources[i];
-        const dx = fs.x - playerPos.x;
-        const dz = fs.z - playerPos.z;
-        const dSq = dx * dx + dz * dz;
+      const poolCap = Math.min(
+        this.torchLightPool.length,
+        this.quality.torchLightCount,
+      );
+      this.torchBestIdx.length = 0;
+      this.torchBestDistSq.length = 0;
 
-        if (bestIdx.length < poolSize) {
-          bestIdx.push(i);
-          bestDistSq.push(dSq);
-        } else {
-          let worstPos = 0;
-          for (let k = 1; k < poolSize; k++) {
-            if (bestDistSq[k] > bestDistSq[worstPos]) worstPos = k;
-          }
-          if (dSq < bestDistSq[worstPos]) {
-            bestIdx[worstPos] = i;
-            bestDistSq[worstPos] = dSq;
+      if (poolCap > 0 && this.activeFireSources.length > 0) {
+        for (let i = 0; i < this.activeFireSources.length; i++) {
+          const fs = this.activeFireSources[i];
+          const dx = fs.x - playerPos.x;
+          const dz = fs.z - playerPos.z;
+          const dSq = dx * dx + dz * dz;
+
+          if (this.torchBestIdx.length < poolCap) {
+            this.torchBestIdx.push(i);
+            this.torchBestDistSq.push(dSq);
+          } else {
+            let worstPos = 0;
+            for (let k = 1; k < poolCap; k++) {
+              if (this.torchBestDistSq[k] > this.torchBestDistSq[worstPos]) {
+                worstPos = k;
+              }
+            }
+            if (dSq < this.torchBestDistSq[worstPos]) {
+              this.torchBestIdx[worstPos] = i;
+              this.torchBestDistSq[worstPos] = dSq;
+            }
           }
         }
       }
 
-      for (let slot = 0; slot < poolSize; slot++) {
+      for (let slot = 0; slot < this.torchLightPool.length; slot++) {
         const light = this.torchLightPool[slot];
-        if (slot < bestIdx.length) {
-          const fs = this.fireSources[bestIdx[slot]];
+        if (slot < this.torchBestIdx.length) {
+          const fs = this.activeFireSources[this.torchBestIdx[slot]];
           const flicker =
             Math.sin(elapsed * 9.0 + fs.phase) * 0.28 +
             Math.sin(elapsed * 15.1 + fs.phase * 1.3) * 0.14;
           light.position.set(fs.x, fs.y, fs.z);
           light.intensity = fs.baseIntensity + flicker;
+          light.visible = true;
         } else {
           light.intensity = 0;
+          light.visible = false;
         }
       }
     }
@@ -2298,10 +2794,49 @@ export class DungeonMap {
       s.mesh.scale.setScalar(s.life / s.maxLife);
     }
 
-    // Atualiza inimigos esqueletos e coleta golpes + drops
+    // Atualiza inimigos esqueletos em 3 faixas de distância (LOD):
+    // próximos (completo), médios (frequência reduzida), distantes (invisíveis e pausados)
     const camQuat = cameraQuat ?? new THREE.Quaternion();
+    const fullSq = this.quality.enemyFullRadius * this.quality.enemyFullRadius;
+    const midSq = this.quality.enemyMidRadius * this.quality.enemyMidRadius;
+    const visSq =
+      this.quality.enemyVisibleRadius * this.quality.enemyVisibleRadius;
+
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
+      const enemySector = this.enemySectorMap.get(enemy.id);
+      const distanceSq = this.distanceToPlayerSq(enemy);
+
+      if (distanceSq > visSq || (enemySector && !enemySector.active && distanceSq > midSq)) {
+        enemy.group.visible = false;
+        this.enemyMidAccum.set(enemy.id, 0);
+        enemy.consumePendingStrike();
+        continue;
+      }
+
+      enemy.group.visible = true;
+
+      if (distanceSq > fullSq) {
+        const accum = (this.enemyMidAccum.get(enemy.id) ?? 0) + dt;
+        if (accum < this.quality.enemyMidInterval) {
+          this.enemyMidAccum.set(enemy.id, accum);
+          continue;
+        }
+        this.enemyMidAccum.set(enemy.id, 0);
+        enemy.update(
+          accum,
+          playerPos,
+          camQuat,
+          this.circleColliders,
+          this.boxColliders,
+          this.boundsRadius,
+          this.enemies,
+        );
+        enemy.consumePendingStrike();
+        continue;
+      }
+
+      this.enemyMidAccum.set(enemy.id, 0);
       enemy.update(
         dt,
         playerPos,
@@ -2330,7 +2865,7 @@ export class DungeonMap {
     const posAttr = this.emberPoints.geometry.getAttribute(
       'position',
     ) as THREE.BufferAttribute;
-    for (let i = 0; i < this.emberCount; i++) {
+    for (let i = 0; i < this.activeEmberCount; i++) {
       const idx = i * 3;
       const seed = this.emberSeeds[i];
       this.emberPositions[idx + 1] += dt * (0.24 + (i % 3) * 0.06);
@@ -2342,6 +2877,12 @@ export class DungeonMap {
       }
     }
     posAttr.needsUpdate = true;
+  }
+
+  private distanceToPlayerSq(enemy: SkeletonEnemy): number {
+    const dx = enemy.group.position.x - this.lastPlayerPos.x;
+    const dz = enemy.group.position.z - this.lastPlayerPos.z;
+    return dx * dx + dz * dz;
   }
 
   public renderMinimap(
@@ -2502,6 +3043,22 @@ export class DungeonMap {
     }
     this.enemies.length = 0;
     this.enemyHitIds.clear();
+    this.enemySectorMap.clear();
+    this.enemyMidAccum.clear();
+    this.sectors.length = 0;
+    this.roomSectorMap.clear();
+    this.corridorSectors.length = 0;
+    this.activeSectorScratch.clear();
+    this.boxColliders.length = 0;
+    this.circleColliders.length = 0;
+    this.activeInteractionZones.length = 0;
+    this.activeFireSources.length = 0;
+    this.activeFlames.length = 0;
+    this.activePortalRings.length = 0;
+    this.activeCrystals.length = 0;
+    this.torchLightPool.length = 0;
+    this.torchBestIdx.length = 0;
+    this.torchBestDistSq.length = 0;
     this.pendingEnemyStrikes.length = 0;
     this.interactiveChests.length = 0;
     this.hitSparks.length = 0;

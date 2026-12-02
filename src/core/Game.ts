@@ -22,6 +22,10 @@ import {
 } from '../world/ProceduralTextures';
 import { Input } from './Input';
 import { initMobileUi } from './MobileUi';
+import {
+  AutoQualityController,
+  type QualitySettings,
+} from './PerformanceProfile';
 
 interface SkillButtonRefs {
   slot: SwordSkillSlot;
@@ -48,6 +52,7 @@ export class Game {
   private readonly sceneFog: THREE.FogExp2;
   private readonly isoCamera: IsometricCamera;
   private readonly input: Input;
+  private readonly autoQuality = new AutoQualityController();
   private readonly hubMap: HubMap;
   private readonly player: Player;
   private readonly cleanupMobileUi: () => void;
@@ -113,20 +118,17 @@ export class Game {
   private rafId = 0;
 
   constructor(canvas: HTMLCanvasElement) {
+    const quality = this.autoQuality.getSettings();
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    const isTouchDevice =
-      'ontouchstart' in window ||
-      navigator.maxTouchPoints > 0 ||
-      window.matchMedia('(pointer: coarse)').matches;
     this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio, isTouchDevice ? 1.5 : 2),
+      Math.min(window.devicePixelRatio, quality.pixelRatioCap),
     );
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = quality.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -145,7 +147,7 @@ export class Game {
       8,
       this.renderer.capabilities.getMaxAnisotropy(),
     );
-    this.hubMap = new HubMap(this.maxAnisotropy);
+    this.hubMap = new HubMap(this.maxAnisotropy, quality);
     this.scene.add(this.hubMap.group);
 
     this.player = new Player();
@@ -287,7 +289,12 @@ export class Game {
         this.scene.remove(this.hubMap.group);
       }
 
-      const nextMap = new DungeonMap(this.dungeonTextures, floorNumber);
+      const nextMap = new DungeonMap(
+        this.dungeonTextures,
+        floorNumber,
+        undefined,
+        this.autoQuality.getSettings(),
+      );
       this.dungeonMap = nextMap;
       this.activeLocation = 'dungeon';
       this.currentFloor = floorNumber;
@@ -385,6 +392,19 @@ export class Game {
     });
   }
 
+  private applyQualitySettings(settings: QualitySettings): void {
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, settings.pixelRatioCap),
+    );
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    if (this.renderer.shadowMap.enabled !== settings.shadowsEnabled) {
+      this.renderer.shadowMap.enabled = settings.shadowsEnabled;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    this.hubMap.applyQuality(settings);
+    this.dungeonMap?.applyQuality(settings);
+  }
+
   private onResize = (): void => {
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
@@ -401,6 +421,14 @@ export class Game {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
     this.elapsed += dt;
+
+    const nextQuality = this.autoQuality.sampleFrame(
+      dt,
+      this.isTransitioning || document.hidden,
+    );
+    if (nextQuality) {
+      this.applyQualitySettings(nextQuality);
+    }
 
     const activeMap =
       this.activeLocation === 'dungeon' && this.dungeonMap
@@ -480,6 +508,7 @@ export class Game {
         this.elapsed,
         this.player.group.position,
         this.isoCamera.camera.quaternion,
+        this.player.getBodyYaw(),
       );
 
       const strikes = this.dungeonMap.consumeEnemyStrikes();
